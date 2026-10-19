@@ -811,6 +811,8 @@ fun ChatScreen(
     // camera starts capturing as soon as an outgoing video call is placed.
     // A group rings everyone in it (and joins instead, when they are already on a call together).
     var pendingFaceTime by remember { mutableStateOf<Pair<List<String>, Boolean>?>(null) }
+    // The conversation, copied now, for an audio call's screen to frost the way the app's pages do.
+    val callBackdropView = androidx.compose.ui.platform.LocalView.current
     val faceTimePermissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         pendingFaceTime?.let { (handles, video) ->
             com.ruskcoder.messages.facetime.CallManager.placeCall(handles, identity.name, video)
@@ -824,6 +826,10 @@ fun ChatScreen(
             listOf(com.ruskcoder.messages.imessage.Handles.normalize(chatId))
         }
         pendingFaceTime = handles to video
+        coroutineScope.launch {
+            com.ruskcoder.messages.facetime.CallBackdrop.image =
+                com.ruskcoder.messages.ui.components.ScreenSnapshot.copyOf(callBackdropView)
+        }
         val wanted = buildList {
             add(Manifest.permission.RECORD_AUDIO)
             if (video) add(Manifest.permission.CAMERA)

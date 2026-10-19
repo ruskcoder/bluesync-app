@@ -25,10 +25,10 @@ class RustFaceTimeListener : FaceTimeListener {
     override fun onIncomingCall(call: FaceTimeCall, caller: String, video: Boolean) {
         val transport = RustCallTransport(call)
         scope.launch {
-            val name = runCatching { CallManager.nameFor(transport.remoteHandles) }
+            val identity = runCatching { CallManager.identityFor(transport.remoteHandles) }
                 .onFailure { Log.w("RustFaceTimeListener", "Could not name incoming call", it) }
                 .getOrNull()
-            CallManager.onIncomingCall(transport, name ?: displayHandle(caller), video)
+            CallManager.onIncomingCall(transport, identity ?: CallIdentity(displayHandle(caller)), video)
         }
     }
 }

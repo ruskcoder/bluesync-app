@@ -20,6 +20,9 @@ import kotlinx.coroutines.launch
 /** Identifies one remote video stream: a participant's camera or their screen. */
 data class StreamKey(val participant: Long, val source: VideoSource)
 
+/** Who a call is with, as the chat list shows them. */
+data class CallIdentity(val name: String, val photoUri: String? = null, val color: String? = null)
+
 /** What the in-call UI draws for one remote video stream. */
 data class RemoteVideo(val key: StreamKey, val width: Int, val height: Int, val rotation: Int)
 
@@ -28,6 +31,10 @@ data class CallUiState(
     val phase: CallPhase,
     val handles: List<String>,
     val displayName: String,
+    /** The other person's address-book photo; null for a group or someone not in contacts. */
+    val photoUri: String? = null,
+    /** The conversation's avatar colour, so the call wears the face the chat list does. */
+    val avatarColor: String? = null,
     /** Whether the call was offered or placed as a video call; decides the ringing UI. */
     val videoCall: Boolean,
     val muted: Boolean = false,
@@ -65,6 +72,15 @@ object CallManager {
 
     private var call: ActiveCall? = null
 
+    /**
+     * The call's camera, created with the call rather than with its transport: an outgoing call
+     * waits seconds for the far end's devices to be looked up, and the preview should not.
+     */
+    private var camera: CameraCapture? = null
+
+    /** The surface the UI last gave for your own picture, kept for whoever opens the camera next. */
+    private var localPreview: Surface? = null
+
     fun init(context: Context) {
         appContext = context.applicationContext
     }
@@ -72,23 +88,30 @@ object CallManager {
     // ---- entry points -------------------------------------------------------------------------
 
     /** The protocol side announces a ringing incoming call. */
-    fun onIncomingCall(transport: CallTransport, displayName: String, video: Boolean) {
+    @Synchronized
+    fun onIncomingCall(transport: CallTransport, identity: CallIdentity, video: Boolean) {
         if (call != null) {
             // Busy: one call at a time, the way a phone line behaves.
             transport.decline()
             return
         }
-        val active = ActiveCall(transport, wantVideo = false)
+        val cam = CameraCapture(appContext)
+        camera = cam
+        val active = ActiveCall(transport, wantVideo = false, camera = cam).apply { preview = localPreview }
         call = active
         _state.value = CallUiState(
             id = SystemClock.elapsedRealtime(),
             phase = CallPhase.RINGING_IN,
             handles = transport.remoteHandles,
-            displayName = displayName,
+            displayName = identity.name,
+            photoUri = identity.photoUri,
+            avatarColor = identity.color,
             videoCall = video,
+            // A video call rings with the camera previewing, so you see yourself before answering.
+            cameraOn = video,
         )
         transport.setSink(active)
-        CallTelecom.reportIncoming(appContext, displayName, transport.remoteHandles.firstOrNull(), video)
+        CallTelecom.reportIncoming(appContext, identity.name, transport.remoteHandles.firstOrNull(), video)
         CallService.start(appContext)
     }
 
@@ -103,8 +126,15 @@ object CallManager {
             videoCall = video,
             cameraOn = video,
         )
+        val cam = CameraCapture(appContext)
+        camera = cam
+        if (video) localPreview?.let { cam.start(true, null, it) }
         CallService.start(appContext)
         openCallScreen()
+        scope.launch {
+            val identity = runCatching { identityFor(handles) }.getOrNull() ?: return@launch
+            _state.update { it?.copy(photoUri = identity.photoUri, avatarColor = identity.color) }
+        }
         val backend = backend ?: run {
             finish("FaceTime isn't available on this device yet")
             return
@@ -115,7 +145,12 @@ object CallManager {
                 finish(it.message ?: "Call failed")
                 return@launch
             }
-            val active = ActiveCall(transport, wantVideo = video)
+            if (camera !== cam) {
+                // Ended while the call was still being set up.
+                transport.hangUp()
+                return@launch
+            }
+            val active = ActiveCall(transport, wantVideo = video, camera = cam).apply { preview = localPreview }
             call = active
             transport.setSink(active)
             CallTelecom.reportOutgoing(appContext, displayName, handles.firstOrNull(), video)
@@ -129,9 +164,11 @@ object CallManager {
         val active = call ?: return
         active.wantVideo = video
         active.transport.accept(video)
+        // Mute chosen on the ringing screen only reaches the far end once there is a call to send it on.
+        if (state.value?.muted == true) active.transport.setMuted(true)
         _state.update { it?.copy(phase = CallPhase.CONNECTING, cameraOn = video) }
         CallTelecom.markActive()
-        if (video) active.startCamera()
+        if (video) active.startCamera() else active.stopCamera()
     }
 
     fun decline() {
@@ -151,7 +188,10 @@ object CallManager {
      * whose members are exactly these people, or the one-to-one filed under the single handle.
      * Null when there is no such conversation here.
      */
-    suspend fun nameFor(handles: List<String>): String? {
+    suspend fun nameFor(handles: List<String>): String? = identityFor(handles)?.name
+
+    /** [nameFor], with the face the chat list draws for that conversation. */
+    suspend fun identityFor(handles: List<String>): CallIdentity? {
         val wanted = handles.map(Handles::key).toSet()
         if (wanted.isEmpty()) return null
         val chats = AppDatabase.get(appContext).chatDao().loadAll().map { it.toChatRecord() }
@@ -160,7 +200,8 @@ object CallManager {
         } else {
             chats.firstOrNull { it.group && it.members.map { m -> Handles.key(m.id) }.toSet() == wanted }
         }
-        return match?.name?.takeIf { it.isNotBlank() }
+        if (match == null || match.name.isBlank()) return null
+        return CallIdentity(match.name, match.photoUri?.takeIf { it.isNotBlank() }, match.color)
     }
 
     fun hangUp() {
@@ -171,23 +212,29 @@ object CallManager {
     fun setMuted(muted: Boolean) {
         val active = call ?: return
         active.audio.muted = muted
-        active.transport.setMuted(muted)
+        if (state.value?.phase != CallPhase.RINGING_IN) active.transport.setMuted(muted)
         _state.update { it?.copy(muted = muted) }
     }
 
     fun setCameraOn(on: Boolean) {
         val active = call ?: return
         active.wantVideo = on
-        if (on) active.startCamera() else active.stopCamera()
-        active.transport.setVideoEnabled(on)
+        val ringing = state.value?.phase == CallPhase.RINGING_IN
         _state.update { it?.copy(cameraOn = on) }
+        if (on) active.startCamera() else active.stopCamera()
+        if (!ringing) active.transport.setVideoEnabled(on)
     }
 
     fun flipCamera() {
-        val active = call ?: return
         val front = !(state.value?.frontCamera ?: true)
         _state.update { it?.copy(frontCamera = front) }
-        if (state.value?.cameraOn == true) active.startCamera()
+        if (state.value?.cameraOn != true) return
+        val active = call
+        if (active != null) {
+            active.startCamera()
+        } else {
+            localPreview?.let { camera?.start(front, null, it) }
+        }
     }
 
     fun setSpeaker(on: Boolean) {
@@ -215,16 +262,30 @@ object CallManager {
     // ---- surfaces from the UI -----------------------------------------------------------------
 
     fun attachLocalPreview(surface: Surface?) {
-        val active = call ?: return
+        localPreview = surface
+        val active = call
+        if (active == null) {
+            // Still placing the call: the camera previews on its own until there is an encoder.
+            val cam = camera ?: return
+            val s = state.value
+            if (surface != null && s?.cameraOn == true) cam.start(s.frontCamera, null, surface) else cam.stop()
+            return
+        }
         active.preview = surface
-        active.camera.setPreview(surface)
+        val s = state.value
+        if (s?.phase == CallPhase.RINGING_IN) {
+            // The ringing preview runs on this surface alone, so it lives and dies with it.
+            if (surface != null && s.cameraOn) active.startCamera() else active.stopCamera()
+        } else {
+            active.camera.setPreview(surface)
+        }
     }
 
     fun attachRemoteSurface(key: StreamKey, surface: Surface?) {
         call?.attachRemote(key, surface)
     }
 
-    fun localCaptureSize() = call?.camera?.captureSize(state.value?.frontCamera ?: true)
+    fun localCaptureSize() = camera?.captureSize(state.value?.frontCamera ?: true)
 
     // ---- internals ----------------------------------------------------------------------------
 
@@ -233,6 +294,9 @@ object CallManager {
         val active = call
         call = null
         active?.release()
+        if (active == null) camera?.release()
+        camera = null
+        localPreview = null
         _state.update { it?.copy(phase = CallPhase.ENDED, endedReason = reason) }
         CallTelecom.markEnded(reason != null)
         CallService.stop(appContext)
@@ -262,9 +326,11 @@ object CallManager {
         var configAskedAt: Long = 0,
     )
 
-    private class ActiveCall(val transport: CallTransport, @Volatile var wantVideo: Boolean) : CallMediaSink {
-
-        val camera = CameraCapture(appContext)
+    private class ActiveCall(
+        val transport: CallTransport,
+        @Volatile var wantVideo: Boolean,
+        val camera: CameraCapture,
+    ) : CallMediaSink {
         val audio = CallAudio(appContext) { payload, packet, samples -> transport.sendAudio(payload, packet, samples) }
         private val screen = ScreenCapture(appContext) { stopScreenShare() }
 
@@ -277,8 +343,14 @@ object CallManager {
 
         fun startCamera() {
             val front = _state.value?.frontCamera ?: true
-            val size = camera.captureSize(front)
             cameraEncoder?.release()
+            cameraEncoder = null
+            if (_state.value?.phase == CallPhase.RINGING_IN) {
+                // Still ringing: the local preview only. Nothing is encoded until it is answered.
+                preview?.let { camera.start(front, null, it) }
+                return
+            }
+            val size = camera.captureSize(front)
             val encoder = VideoEncoder(
                 codec = VideoEncoder.preferredCodec(),
                 width = size.width,

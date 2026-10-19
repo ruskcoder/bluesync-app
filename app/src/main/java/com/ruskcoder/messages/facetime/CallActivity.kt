@@ -4,7 +4,10 @@ import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.app.PictureInPictureParams
 import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.util.Rational
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
@@ -15,8 +18,12 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.ruskcoder.messages.data.model.Settings
+import com.ruskcoder.messages.data.model.ThemeMode
 import com.ruskcoder.messages.ui.theme.MessagesTheme
 
 /**
@@ -31,7 +38,14 @@ class CallActivity : ComponentActivity() {
     /** What to do once the microphone/camera permissions come back. */
     private var afterPermissions: (() -> Unit)? = null
 
+    /** Read by the ringing preview, which may only open the camera once it is granted. */
+    private var cameraGranted by mutableStateOf(false)
+
+    /** Shrunk to the system's floating window, which only has room for the picture. */
+    private var inPip by mutableStateOf(false)
+
     private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        cameraGranted = granted(Manifest.permission.CAMERA)
         afterPermissions?.invoke()
         afterPermissions = null
     }
@@ -51,12 +65,27 @@ class CallActivity : ComponentActivity() {
             finish()
             return
         }
+        cameraGranted = granted(Manifest.permission.CAMERA)
+        val ringing = CallManager.state.value
+        if (intent?.action != ACTION_ANSWER && ringing?.phase == CallPhase.RINGING_IN && ringing.cameraOn && !cameraGranted) {
+            // Ask now, so the ringing screen can show the preview before it is answered.
+            withPermissions(true) {}
+        }
         handleAction(intent)
 
         setContent {
             val state by CallManager.state.collectAsStateWithLifecycle()
-            LaunchedEffect(state == null) { if (state == null) finish() }
-            MessagesTheme {
+            // Leaving the app while a call is up floats it rather than hiding it.
+            val floatable = state?.phase.let { it == CallPhase.RINGING_OUT || it == CallPhase.CONNECTING || it == CallPhase.CONNECTED }
+            LaunchedEffect(floatable) { updatePipParams(floatable) }
+            LaunchedEffect(state == null) {
+                if (state == null) {
+                    CallBackdrop.image = null
+                    finish()
+                }
+            }
+            // Always dark: the call is white type over video or a frosted, darkened screen.
+            MessagesTheme(settings = Settings(mode = ThemeMode.DARK)) {
                 state?.let { call ->
                     InCallScreen(
                         state = call,
@@ -68,11 +97,45 @@ class CallActivity : ComponentActivity() {
                         onFlip = CallManager::flipCamera,
                         onSpeaker = CallManager::setSpeaker,
                         onScreenShare = { on -> if (on) requestScreenShare() else CallManager.stopScreenShare() },
+                        onAddPeople = CallManager::addToCall,
+                        cameraAllowed = cameraGranted,
+                        pip = inPip,
                     )
                 }
             }
         }
     }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        // From Android 12 the system enters picture-in-picture on its own (see [updatePipParams]).
+        if (Build.VERSION.SDK_INT in Build.VERSION_CODES.O until Build.VERSION_CODES.S && pipWanted) {
+            runCatching { enterPictureInPictureMode(pipParams()) }
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        inPip = isInPictureInPictureMode
+    }
+
+    private var pipWanted = false
+
+    private fun updatePipParams(wanted: Boolean) {
+        pipWanted = wanted
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) runCatching { setPictureInPictureParams(pipParams()) }
+    }
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.O)
+    private fun pipParams(): PictureInPictureParams = PictureInPictureParams.Builder()
+        .setAspectRatio(Rational(9, 16))
+        .apply {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                setAutoEnterEnabled(pipWanted)
+                setSeamlessResizeEnabled(false)
+            }
+        }
+        .build()
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -81,7 +144,7 @@ class CallActivity : ComponentActivity() {
 
     private fun handleAction(intent: Intent?) {
         if (intent?.action == ACTION_ANSWER) {
-            val video = CallManager.state.value?.videoCall == true
+            val video = CallManager.state.value?.cameraOn == true
             withPermissions(video) { CallManager.accept(video) }
         }
     }
@@ -90,7 +153,7 @@ class CallActivity : ComponentActivity() {
         val wanted = buildList {
             add(Manifest.permission.RECORD_AUDIO)
             if (video) add(Manifest.permission.CAMERA)
-        }.filter { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
+        }.filterNot(::granted)
         if (wanted.isEmpty()) {
             action()
         } else {
@@ -100,6 +163,9 @@ class CallActivity : ComponentActivity() {
             permissions.launch(wanted.toTypedArray())
         }
     }
+
+    private fun granted(permission: String) =
+        ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
 
     private fun requestScreenShare() {
         val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager

@@ -81,7 +81,16 @@ class CameraCapture(private val context: Context) {
     }
 
     @SuppressLint("MissingPermission") // the call flow requests CAMERA before turning video on
-    fun start(front: Boolean, encoder: Surface, preview: Surface?) = handler.post {
+    fun start(front: Boolean, encoder: Surface?, preview: Surface?) = handler.post {
+        val open = device
+        if (open != null && this.front == front) {
+            // Same camera, new targets (the encoder arriving once a call is answered, say): only the
+            // session has to change. Reopening the device here was most of the wait for a picture.
+            encoderSurface = encoder
+            previewSurface = preview
+            createSession(open)
+            return@post
+        }
         stopInternal()
         this.front = front
         orientationListener.enable()

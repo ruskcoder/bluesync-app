@@ -18,7 +18,9 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.Person
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.drawable.IconCompat
 import com.ruskcoder.messages.R
+import com.ruskcoder.messages.imessage.MessageNotifications
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -41,6 +43,9 @@ class CallService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var screenShare = false
 
+    /** The caller's face, decoded once per call rather than on every re-post. */
+    private var avatar: Pair<Pair<String, String?>, IconCompat>? = null
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
@@ -49,7 +54,7 @@ class CallService : Service() {
         promote(CallManager.state.value)
         scope.launch {
             CallManager.state
-                .map { it?.let { s -> Triple(s.phase, s.cameraOn, s.muted) } to it }
+                .map { it?.let { s -> listOf(s.phase, s.cameraOn, s.muted, s.displayName, s.photoUri) } to it }
                 .distinctUntilChanged { a, b -> a.first == b.first }
                 .collect { (_, state) ->
                     if (state == null || state.phase == CallPhase.ENDED) {
@@ -108,6 +113,7 @@ class CallService : Service() {
     private fun buildNotification(state: CallUiState?): Notification {
         val caller = Person.Builder()
             .setName(state?.displayName ?: "FaceTime")
+            .apply { state?.let { setIcon(avatarFor(it)) } }
             .setImportant(true)
             .build()
         val content = PendingIntent.getActivity(
@@ -120,6 +126,8 @@ class CallService : Service() {
             .setSmallIcon(R.drawable.ic_notification)
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setOngoing(true)
+            // Every state change re-posts this notification; only the first may ring and pop up.
+            .setOnlyAlertOnce(true)
             .setContentIntent(content)
             .setContentText(if (state?.videoCall == true) "FaceTime Video" else "FaceTime Audio")
 
@@ -143,6 +151,13 @@ class CallService : Service() {
             // Ring until answered, rather than playing the channel sound once.
             if (incoming) flags = flags or Notification.FLAG_INSISTENT
         }
+    }
+
+    private fun avatarFor(state: CallUiState): IconCompat {
+        val key = state.displayName to state.photoUri
+        avatar?.takeIf { it.first == key }?.let { return it.second }
+        val bitmap = MessageNotifications(this).avatarBitmap(state.displayName, state.photoUri)
+        return IconCompat.createWithAdaptiveBitmap(bitmap).also { avatar = key to it }
     }
 
     private fun servicePending(action: String, code: Int) = PendingIntent.getService(

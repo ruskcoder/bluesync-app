@@ -391,7 +391,7 @@ class MessageNotifications(private val context: Context) {
      * Anything that goes wrong with the decode falls through to the monogram, which is what every
      * contact got before.
      */
-    private fun avatarBitmap(name: String, photoUri: String? = null): Bitmap {
+    internal fun avatarBitmap(name: String, photoUri: String? = null): Bitmap {
         photoUri?.takeIf { it.isNotBlank() }?.let { uri ->
             runCatching { circleCrop(decodePhoto(uri)) }.getOrNull()?.let { return it }
         }

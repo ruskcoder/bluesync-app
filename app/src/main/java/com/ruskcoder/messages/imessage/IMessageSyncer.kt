@@ -189,6 +189,9 @@ class IMessageSyncer(
                     // push socket, so a reconnection that replaced that socket left us subscribed to
                     // nothing. Cheap, and silent on an account that cannot have presence at all.
                     subscribeFocusStatus()
+                    // FaceTime listens on the session's own push socket, so it follows the session.
+                    runCatching { service.startFaceTime() }
+                        .onFailure { Log.w(TAG, "could not start FaceTime", it) }
                     try {
                         service.events.collect { event ->
                             onEvent()

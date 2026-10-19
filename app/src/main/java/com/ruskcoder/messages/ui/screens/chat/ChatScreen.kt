@@ -6,6 +6,8 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.core.CubicBezierEasing
@@ -50,6 +52,7 @@ import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -803,6 +806,23 @@ fun ChatScreen(
                 }.onFailure { Toast.makeText(context, "No phone app to call with", Toast.LENGTH_SHORT).show() }
             }
         }
+    }
+    // FaceTime asks for the microphone, and the camera for video, before the call screen opens: the
+    // camera starts capturing as soon as an outgoing video call is placed.
+    var pendingFaceTime by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+    val faceTimePermissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        pendingFaceTime?.let { (handle, video) ->
+            com.ruskcoder.messages.facetime.CallManager.placeCall(listOf(handle), identity.name, video)
+        }
+        pendingFaceTime = null
+    }
+    val faceTime = { video: Boolean ->
+        pendingFaceTime = com.ruskcoder.messages.imessage.Handles.normalize(chatId) to video
+        val wanted = buildList {
+            add(Manifest.permission.RECORD_AUDIO)
+            if (video) add(Manifest.permission.CAMERA)
+        }
+        faceTimePermissions.launch(wanted.toTypedArray())
     }
     val memberActions = remember(context) {
         com.ruskcoder.messages.ui.components.MemberActions(
@@ -2408,6 +2428,18 @@ fun ChatScreen(
                                     Icon(Icons.Rounded.MoreVert, contentDescription = "More", tint = headerIconTint)
                                 }
                                 AppDropdownMenu(expanded = headerMenuOpen, onDismissRequest = { headerMenuOpen = false }) {
+                                    if (!identity.group) {
+                                        AppMenuItem(
+                                            text = { Text("FaceTime") },
+                                            trailingIcon = { Icon(Icons.Rounded.Videocam, contentDescription = null) },
+                                            onClick = { headerMenuOpen = false; faceTime(true) },
+                                        )
+                                        AppMenuItem(
+                                            text = { Text("FaceTime audio") },
+                                            trailingIcon = { Icon(Icons.Rounded.Call, contentDescription = null) },
+                                            onClick = { headerMenuOpen = false; faceTime(false) },
+                                        )
+                                    }
                                     AppMenuItem(
                                         text = { Text("Search in chat") },
                                         trailingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },

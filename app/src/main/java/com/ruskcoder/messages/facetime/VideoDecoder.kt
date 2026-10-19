@@ -27,6 +27,7 @@ class VideoDecoder(private val surface: Surface, private val onNeedKeyFrame: () 
     private var decoder: MediaCodec? = null
     private var configuredFor: Triple<VideoCodec, Int, Int>? = null
     private var awaitingKeyFrame = true
+    private var rendered = 0L
     private val pending = ArrayDeque<Pending>()
     private val freeInputs = ArrayDeque<Int>()
 
@@ -128,7 +129,13 @@ class VideoDecoder(private val surface: Surface, private val onNeedKeyFrame: () 
 
         override fun onOutputBufferAvailable(codec: MediaCodec, index: Int, info: MediaCodec.BufferInfo) {
             if (codec !== decoder) return
-            runCatching { codec.releaseOutputBuffer(index, info.size > 0) }
+            val render = info.size > 0
+            runCatching { codec.releaseOutputBuffer(index, render) }
+                .onFailure { Log.w(TAG, "Render failed", it) }
+            if (render) {
+                rendered++
+                if (rendered == 1L || rendered % 150 == 0L) Log.i(TAG, "rendered $rendered frames (${configuredFor?.second}x${configuredFor?.third})")
+            }
         }
 
         override fun onError(codec: MediaCodec, e: MediaCodec.CodecException) {
@@ -140,7 +147,9 @@ class VideoDecoder(private val surface: Surface, private val onNeedKeyFrame: () 
             }
         }
 
-        override fun onOutputFormatChanged(codec: MediaCodec, format: MediaFormat) = Unit
+        override fun onOutputFormatChanged(codec: MediaCodec, format: MediaFormat) {
+            Log.i(TAG, "output format $format")
+        }
     }
 
     private companion object {

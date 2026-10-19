@@ -49,6 +49,7 @@ data class CallUiState(
 object CallManager {
 
     private const val TAG = "CallManager"
+    private const val CONFIG_RETRY_MS = 1_000L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private lateinit var appContext: Context
@@ -201,6 +202,7 @@ object CallManager {
     // ---- internals ----------------------------------------------------------------------------
 
     private fun finish(reason: String?) {
+        CameraDump.reset()
         val active = call
         call = null
         active?.release()
@@ -225,6 +227,12 @@ object CallManager {
         var height: Int = 0,
         var surface: Surface? = null,
         var decoder: VideoDecoder? = null,
+        /** The newest key frame seen, so a decoder created after it went past can still start. */
+        var lastKeyFrame: Pair<ByteArray, Long>? = null,
+        /** The sender said this stream is off (screen share ended, camera turned off). */
+        var off: Boolean = false,
+        /** When we last asked for a key frame because samples came without a configuration. */
+        var configAskedAt: Long = 0,
     )
 
     private class ActiveCall(val transport: CallTransport, @Volatile var wantVideo: Boolean) : CallMediaSink {
@@ -249,9 +257,13 @@ object CallManager {
                 width = size.width,
                 height = size.height,
                 frameRate = CameraCapture.FRAME_RATE,
-                initialBitrate = 1_000_000,
+                // What the session last asked for, or a conservative start until it says.
+                initialBitrate = encoderBitrate(cameraTarget ?: 600_000),
                 rotation = { camera.rotationDegrees() },
-            ) { frame -> transport.sendVideo(VideoSource.CAMERA, frame) }
+            ) { frame ->
+                CameraDump.write(appContext, frame)
+                transport.sendVideo(VideoSource.CAMERA, frame)
+            }
             cameraEncoder = encoder
             camera.start(front, encoder.inputSurface, preview)
         }
@@ -306,12 +318,19 @@ object CallManager {
                 transport.requestRemoteKeyFrame(key.participant, key.source)
             }.also { stream.decoder = it }
             decoder.configure(codec, sets, stream.width, stream.height)
+            stream.lastKeyFrame?.let { (data, ptsUs) -> decoder.decode(data, ptsUs, true) }
         }
 
         private fun startMedia() {
             if (mediaStarted) return
             mediaStarted = true
+            Log.i(TAG, "media starting: audio ${transport.sendAudioPayload}, camera ${if (wantVideo) "on" else "off"}")
             audio.enterCallMode()
+            // A video call is held at arm's length, so it starts on the loudspeaker, as FaceTime does.
+            if (_state.value?.videoCall == true) {
+                audio.setSpeaker(true)
+                _state.update { it?.copy(speaker = true) }
+            }
             audio.startCapture(transport.sendAudioPayload)
             if (wantVideo && cameraEncoder == null) startCamera()
         }
@@ -345,18 +364,46 @@ object CallManager {
 
         override fun onParticipantsChanged(participants: List<CallParticipant>) {
             val present = participants.map { it.id }.toSet()
-            synchronized(this) {
-                remote.keys.filter { it.participant !in present }.forEach { key ->
-                    remote.remove(key)?.decoder?.release()
+            // Streams of someone not listed lose their picture but keep their configuration: the
+            // list can arrive after their first frames (the IDS join trails the AV session), and
+            // a stream forgotten then would stay dark until the far end restarted its camera.
+            val shown = synchronized(this) {
+                remote.forEach { (key, stream) ->
+                    if (key.participant !in present) {
+                        stream.decoder?.release()
+                        stream.decoder = null
+                    }
                 }
+                remote.filter { (key, stream) -> key.participant in present && stream.codec != null && !stream.off }
+                    .map { (key, stream) -> RemoteVideo(key, stream.width, stream.height, rotationOf(key)) }
             }
             rotations.keys.retainAll(present)
             _state.value?.participants?.map { it.id }?.filter { it !in present }?.forEach(audio::removeParticipant)
             _state.update { s ->
                 s?.copy(
                     participants = participants,
-                    remoteVideo = s.remoteVideo.filter { it.key.participant in present },
+                    remoteVideo = s.remoteVideo.filter { it.key.participant in present } +
+                        shown.filter { new -> s.remoteVideo.none { it.key == new.key } },
                 )
+            }
+        }
+
+        override fun onRemoteVideoState(participant: Long, camera: Boolean, screen: Boolean) {
+            for ((source, on) in listOf(VideoSource.CAMERA to camera, VideoSource.SCREEN to screen)) {
+                val key = StreamKey(participant, source)
+                val show = synchronized(this) {
+                    val stream = remote[key] ?: return@synchronized null
+                    if (stream.off == !on) return@synchronized null
+                    stream.off = !on
+                    if (!on) stream.lastKeyFrame = null
+                    on && stream.codec != null
+                } ?: continue
+                Log.i(TAG, "remote $source of $participant is ${if (on) "on" else "off"}")
+                if (show) {
+                    synchronized(this) { remote[key] }?.let { publishRemote(key, it.width, it.height) }
+                } else {
+                    _state.update { s -> s?.copy(remoteVideo = s.remoteVideo.filter { it.key != key }) }
+                }
             }
         }
 
@@ -368,17 +415,33 @@ object CallManager {
                 stream.parameterSets = parameterSets
                 stream.width = width
                 stream.height = height
+                // A fresh configuration means the stream is starting, whatever its group state said.
+                stream.off = false
                 configureDecoder(key, stream)
             }
             publishRemote(key, width, height)
         }
 
         override fun onVideoSample(participant: Long, source: VideoSource, data: ByteArray, ptsUs: Long) {
-            val (decoder, codec) = synchronized(this) {
-                val stream = remote[StreamKey(participant, source)] ?: return
-                (stream.decoder ?: return) to stream.codec
+            val key = StreamKey(participant, source)
+            val (decoder, keyFrame) = synchronized(this) {
+                val stream = remote.getOrPut(key) { RemoteStream() }
+                if (stream.codec == null) {
+                    // Frames without a configuration can never be shown. The sender repeats its
+                    // parameter sets with each key frame, so ask for one now and then.
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - stream.configAskedAt >= CONFIG_RETRY_MS) {
+                        stream.configAskedAt = now
+                        Log.i(TAG, "$source of $participant has no configuration; asking for a key frame")
+                        transport.requestRemoteKeyFrame(participant, source)
+                    }
+                    return
+                }
+                val keyFrame = isKeyFrame(data, stream.codec)
+                if (keyFrame) stream.lastKeyFrame = data to ptsUs
+                (stream.decoder ?: return) to keyFrame
             }
-            decoder.decode(data, ptsUs, isKeyFrame(data, codec))
+            decoder.decode(data, ptsUs, keyFrame)
         }
 
         override fun onVideoRotation(participant: Long, degrees: Int) {
@@ -401,18 +464,28 @@ object CallManager {
             }
         }
 
+        @Volatile private var cameraTarget: Int? = null
+
         override fun onTargetBitrate(source: VideoSource, bitsPerSecond: Int) {
             when (source) {
-                VideoSource.CAMERA -> cameraEncoder?.setBitrate(bitsPerSecond)
-                VideoSource.SCREEN -> screenEncoder?.setBitrate(bitsPerSecond)
+                VideoSource.CAMERA -> {
+                    cameraTarget = bitsPerSecond
+                    cameraEncoder?.setBitrate(encoderBitrate(bitsPerSecond))
+                }
+                VideoSource.SCREEN -> screenEncoder?.setBitrate(encoderBitrate(bitsPerSecond))
             }
         }
 
+        /** The session's target covers everything on the wire; leave room for audio and packet overhead. */
+        private fun encoderBitrate(target: Int) = (target * 0.85).toInt()
+
         override fun onEnded(reason: String?) = finish(reason)
 
+        private fun rotationOf(key: StreamKey) =
+            if (key.source == VideoSource.CAMERA) rotations[key.participant] ?: 0 else 0
+
         private fun publishRemote(key: StreamKey, width: Int, height: Int) {
-            val rotation = if (key.source == VideoSource.CAMERA) rotations[key.participant] ?: 0 else 0
-            val entry = RemoteVideo(key, width, height, rotation)
+            val entry = RemoteVideo(key, width, height, rotationOf(key))
             _state.update { s -> s?.copy(remoteVideo = s.remoteVideo.filter { it.key != key } + entry) }
         }
 

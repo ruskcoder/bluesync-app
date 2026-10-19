@@ -3452,26 +3452,30 @@ impl VideoSender {
                 ChannelFrame::Sample(mut nal) => {
                     let r#type = (nal[0] >> 1) & 0x3f;
                     if r#type < 32 {
+                        // SW is the visible window of a shared screen. An iPhone puts it on screen
+                        // frames only; on a camera stream it was applied after rotating the picture
+                        // upright, and the window's far edge showed as a band of stretched pixels.
+                        let screen_window = (self.group == 3).then(|| ("SW", build_sw(0, 0, self.width, self.height)));
                         if self.to_participant.is_some() {
                             self.enabled_features.add_footer(&mut nal, HashMap::from_iter([
                                 // ("RVRA1", build_rvra1(self.width, self.height).to_vec()),
                                 ("CH1", vec![0x00, 0x00]),
                                 ("CR", vec![0x65, 0x43, 0x00, 0x00]),
-                                ("FA", vec![0x3e, 0x3e, 0xc0, 0xc0]),
-
-                                ("SW", build_sw(0, 0, self.width, self.height)),
-                            ]));
+                                // x, y, width, height of the region of interest in 1/255ths of the
+                                // frame. An iPhone sends the whole frame (00 00 ff ff) unless it
+                                // tracks a face; a fixed inner box framed our picture off its edge.
+                                ("FA", vec![0x00, 0x00, 0xff, 0xff]),
+                            ].into_iter().chain(screen_window.clone())));
                         } else {
                             self.group_features.add_footer(&mut nal, HashMap::from_iter([
                                 // FIX GROUP RESOLUTION
                                 ("RVRA1", build_rvra1(self.width, self.height).to_vec()),
                                 ("CH1", vec![0x00, 0x00]),
                                 ("CR", vec![0x00, 0x00, 0x00, 0x00]),
-                                ("FA", vec![0x3e, 0x3e, 0xc0, 0xc0]),
+                                ("FA", vec![0x00, 0x00, 0xff, 0xff]),
 
                                 ("VRAE", build_vrae(self.width, self.height)),
-                                ("SW", build_sw(0, 0, self.width, self.height)),
-                            ]));
+                            ].into_iter().chain(screen_window)));
                         }
                     }
                     nal
@@ -3692,9 +3696,16 @@ pub struct AudioSender {
 
     is_u1: bool,
     last_worst: (u8, u8),
+    payload_type: u8,
 }
 
 impl AudioSender {
+    /// Send with another negotiated audio payload than EVS (108), e.g. AAC-ELD (104), for a client
+    /// that has no EVS codec. The payload must be one our AVC data advertises for the group.
+    pub fn set_payload_type(&mut self, payload_type: u8) {
+        self.payload_type = payload_type;
+    }
+
     pub fn send_audio_frame(&mut self, sample: &[u8], timestamp: u32) -> Result<(), PushError> {
         
         let ext = if self.is_u1 {
@@ -3796,7 +3807,7 @@ impl AudioSender {
                 padding: false,
                 extension: self.is_u1,
                 marker: self.is_first,
-                payload_type: 108,
+                payload_type: self.payload_type,
                 sequence_number: self.sequence_number,
                 timestamp,
                 ssrc: self.ssrc,
@@ -4181,6 +4192,7 @@ impl AVSession {
 
             is_u1: group_stream.is_none(),
             last_worst: (0, 0),
+            payload_type: 108,
         }
     }
 
@@ -4764,7 +4776,15 @@ impl AVSession {
                         });
                         (sxx > 0.0).then(|| sxy / sxx)
                     }).flatten();
-                    let q13_rising = q13_slope.is_some_and(|slope| slope >= Q13_SLOPE_RISING);
+                    // A standing queue that keeps creeping up without ever crossing the slope
+                    // thresholds: on a weak uplink q13 climbed 0 -> 3606 over 12s at 300-460/s with
+                    // no loss at all, while the rate stepped up twice, leaving video seconds behind.
+                    const Q13_STANDING_HIGH: u16 = 1500;
+                    const Q13_STANDING_NO_UPGRADE: u16 = 800;
+                    const Q13_SLOPE_CREEP: f64 = 150.0;
+                    let q13_creeping = q13_slope.is_some_and(|slope| slope >= Q13_SLOPE_CREEP);
+                    let q13_rising = q13_slope.is_some_and(|slope| slope >= Q13_SLOPE_RISING)
+                        || (latest_q13 >= Q13_STANDING_NO_UPGRADE && q13_creeping);
                     let q13_slope_per_sec = q13_slope.map(|slope| slope.round() as i64);
 
                     // AFRC replays the most recent loss entry when there is no new one. Collapse
@@ -4836,8 +4856,10 @@ impl AVSession {
                     // See `Q13_SLOPE_OVERUSE`. A thin previous report (no slope) does not count as
                     // rising, so a spike after one needs a second report to confirm it.
                     let previous_q13_slope = state.u1_previous_q13_slope;
-                    let q13_overuse = q13_slope.is_some_and(|slope| slope >= Q13_SLOPE_OVERUSE)
-                        && previous_q13_slope.is_some_and(|slope| slope >= Q13_SLOPE_RISING);
+                    let q13_overuse = (q13_slope.is_some_and(|slope| slope >= Q13_SLOPE_OVERUSE)
+                        && previous_q13_slope.is_some_and(|slope| slope >= Q13_SLOPE_RISING))
+                        || (latest_q13 >= Q13_STANDING_HIGH && q13_creeping
+                            && previous_q13_slope.is_some_and(|slope| slope >= Q13_SLOPE_CREEP));
                     state.u1_previous_q13_slope = q13_slope;
                     let previous_q13_slope_per_sec = previous_q13_slope.map(|slope| slope.round() as i64);
 

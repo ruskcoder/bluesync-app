@@ -58,6 +58,7 @@ class VideoEncoder(
                 setInteger(MediaFormat.KEY_LATENCY, 1)
             }
         }
+        logVendorParameters(encoder)
         encoder.setCallback(Callback(), handler)
         encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
         inputSurface = encoder.createInputSurface()
@@ -135,16 +136,31 @@ class VideoEncoder(
     companion object {
         private const val TAG = "VideoEncoder"
         private const val KEY_FRAME_INTERVAL_S = 10f
+        @Volatile private var vendorParametersLogged = false
 
-        /** HEVC when the device has a hardware encoder for it, which is what FaceTime sends. */
+        /**
+         * Diagnostic: the encoder's vendor knobs, once per process. The Qualcomm HEVC encoder splits
+         * each picture into two tile columns sent as two slices, and whether one of these turns that
+         * off decides how the iPhone's stretched band gets fixed.
+         */
+        private fun logVendorParameters(encoder: MediaCodec) {
+            if (vendorParametersLogged || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+            vendorParametersLogged = true
+            runCatching { encoder.supportedVendorParameters }
+                .onSuccess { Log.i(TAG, "${encoder.name} vendor parameters: ${it.sorted()}") }
+                .onFailure { Log.w(TAG, "No vendor parameters from ${encoder.name}", it) }
+        }
+
+        /**
+         * HEVC whenever the device can encode it at all, hardware or not: avconference's sender
+         * packetizes nothing else, so an H.264 stream would never leave the phone.
+         */
         fun preferredCodec(): VideoCodec =
-            if (hasHardwareEncoder(VideoCodec.HEVC.mime)) VideoCodec.HEVC else VideoCodec.H264
+            if (hasEncoder(VideoCodec.HEVC.mime)) VideoCodec.HEVC else VideoCodec.H264
 
-        private fun hasHardwareEncoder(mime: String): Boolean =
+        private fun hasEncoder(mime: String): Boolean =
             MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { info ->
-                info.isEncoder &&
-                    info.supportedTypes.any { it.equals(mime, ignoreCase = true) } &&
-                    (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || info.isHardwareAccelerated)
+                info.isEncoder && info.supportedTypes.any { it.equals(mime, ignoreCase = true) }
             }
     }
 }

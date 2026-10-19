@@ -39,6 +39,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -258,6 +259,12 @@ private fun LocalPreview(front: Boolean, modifier: Modifier) {
     )
 }
 
+/**
+ * A TextureView whose surface belongs to [key] alone. The view is rebuilt whenever [key] changes:
+ * kept across keys, its surface stays available and never announces itself to the new owner, so
+ * the screen share that took over the main slot got no surface while the slot went on showing the
+ * camera's last frame.
+ */
 @Composable
 private fun VideoTexture(
     modifier: Modifier,
@@ -265,8 +272,9 @@ private fun VideoTexture(
     onSurface: (Surface?) -> Unit,
     transform: (TextureView) -> Matrix?,
     bufferSize: Pair<Int, Int>? = null,
-) {
-    val holder = remember(key) { arrayOfNulls<Surface>(1) }
+) = androidx.compose.runtime.key(key) {
+    val currentTransform by rememberUpdatedState(transform)
+    val holder = remember { arrayOfNulls<Surface>(1) }
     DisposableEffect(key) {
         onDispose {
             onSurface(null)
@@ -283,12 +291,12 @@ private fun VideoTexture(
                         bufferSize?.let { (w, h) -> texture.setDefaultBufferSize(w, h) }
                         val surface = Surface(texture)
                         holder[0] = surface
-                        transform(this@apply)?.let(::setTransform)
+                        currentTransform(this@apply)?.let(::setTransform)
                         onSurface(surface)
                     }
 
                     override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) {
-                        transform(this@apply)?.let(::setTransform)
+                        currentTransform(this@apply)?.let(::setTransform)
                     }
 
                     override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {

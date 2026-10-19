@@ -44,6 +44,13 @@ class CameraCapture(private val context: Context) {
         val map = manager.getCameraCharacteristics(id)
             .get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return DEFAULT_SIZE
         val sizes = map.getOutputSizes(MediaCodec::class.java) ?: return DEFAULT_SIZE
+        // HEVC encoders pad the picture to a multiple of 32 and crop it back with the SPS conformance
+        // window, which an iPhone does not apply: 1280x720 arrived as 1280x736 with the last row
+        // smeared over the bottom 16. A size that needs no padding avoids it; 4:3 is the front
+        // camera's native shape, and the far end crops to fill anyway.
+        sizes.filter { it.width % 32 == 0 && it.height % 32 == 0 && it.width <= 1280 && it.width * 3 == it.height * 4 }
+            .maxByOrNull { it.width }
+            ?.let { return it }
         return sizes.firstOrNull { it == DEFAULT_SIZE }
             ?: sizes.filter { it.width * 9 == it.height * 16 && it.width <= DEFAULT_SIZE.width }
                 .maxByOrNull { it.width }

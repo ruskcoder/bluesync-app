@@ -80,7 +80,10 @@ class CallAudio(
             Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
             val pcm = ShortArray(frame)
             val silence = ShortArray(frame)
-            var samples = 0L
+            // The RTP clock advances one codec frame per packet sent. Counted per packet, not per
+            // capture read: the encoder can hand back two frames at once, and both need their own
+            // timestamp.
+            var sent = 0L
             try {
                 record.startRecording()
                 while (capturing) {
@@ -94,9 +97,9 @@ class CallAudio(
                     // Muted still sends: silence keeps the far end's jitter buffer and our RTP clock
                     // running, which is what an iPhone does too.
                     for (packet in encoder.encode(if (muted) silence else pcm)) {
-                        send(payload, packet, samples)
+                        send(payload, packet, sent)
+                        sent += encoder.frameSamples.takeIf { it > 0 } ?: frame
                     }
-                    samples += frame
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Capture loop failed", e)

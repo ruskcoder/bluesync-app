@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import uniffi.imessage_core.FaceTime
 import uniffi.imessage_core.HwConfig
 import uniffi.imessage_core.IncomingEvent
 import uniffi.imessage_core.LoginStep
@@ -76,6 +77,9 @@ class IMessageService(
 
     private val sessionLock = Mutex()
     private var session: Session? = null
+
+    /** The FaceTime client for [session], built once per session. */
+    private var facetime: Pair<Session, FaceTime>? = null
 
     init {
         // Both must run before anything else touches the core, and exactly once per process:
@@ -187,6 +191,24 @@ class IMessageService(
         opened
     }
 
+    /**
+     * Start listening for FaceTime calls on the current session, and make outgoing calls possible.
+     *
+     * Rebuilt for every new session: the client listens on that session's push socket. Fails
+     * quietly before registration, since there is no account to call from yet.
+     */
+    suspend fun startFaceTime() {
+        val current = session()
+        val ft = synchronized(this) { facetime?.takeIf { it.first === current }?.second }
+            ?: runCatching { current.startFacetime(com.ruskcoder.messages.facetime.RustFaceTimeListener()) }
+                .onFailure { Log.i(TAG, "FaceTime is not available yet", it) }
+                .getOrNull()
+                ?.also { synchronized(this) { facetime = current to it } }
+            ?: return
+        com.ruskcoder.messages.facetime.CallManager.backend =
+            com.ruskcoder.messages.facetime.RustFaceTimeBackend(ft)
+    }
+
     /** Refresh [state] after registration completes, so screens can leave setup. */
     suspend fun onRegistered(handles: List<String>) {
         _state.value = State.Connected(handles)
@@ -201,6 +223,11 @@ class IMessageService(
      */
     suspend fun invalidateSession() = sessionLock.withLock {
         val had = session != null
+        synchronized(this) {
+            facetime?.second?.let { runCatching { it.close() } }
+            facetime = null
+        }
+        com.ruskcoder.messages.facetime.CallManager.backend = null
         session?.let { runCatching { it.close() } }
         session = null
         // Until the next caller builds a fresh one this is a reconnection in progress, not a working

@@ -9,7 +9,13 @@ import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.QuestionAnswer
+import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import com.ruskcoder.messages.diagnostics.LogViewerDialog
 import androidx.compose.ui.platform.LocalContext
 import com.ruskcoder.messages.ui.components.settings.SettingsGroup
 import com.ruskcoder.messages.ui.components.settings.SettingsPage
@@ -32,6 +38,9 @@ fun HelpScreen(onBack: () -> Unit) {
         runCatching { context.startActivity(intent) }.onFailure { if (it !is ActivityNotFoundException) throw it }
     }
 
+    var showLogs by remember { mutableStateOf(false) }
+    if (showLogs) LogViewerDialog(onDismiss = { showLogs = false })
+
     SettingsPage(title = "Help", onBack = onBack) {
         SettingsGroup(title = "Support") {
             SettingsRow(
@@ -45,6 +54,13 @@ fun HelpScreen(onBack: () -> Unit) {
                 title = "Contact us",
                 chevron = true,
                 onClick = { open(CONTACT_URL) },
+            )
+            SettingsRow(
+                icon = Icons.Outlined.Terminal,
+                title = "Logs",
+                description = "What the app and the iMessage core have logged",
+                chevron = true,
+                onClick = { showLogs = true },
             )
         }
         SettingsGroup(

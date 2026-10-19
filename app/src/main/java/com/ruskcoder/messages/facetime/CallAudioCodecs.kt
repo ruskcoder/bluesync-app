@@ -11,6 +11,13 @@ import java.nio.ByteOrder
 interface CallAudioEncoder {
     /** [pcm] is exactly one frame of 16-bit mono samples. May return zero or several packets. */
     fun encode(pcm: ShortArray): List<ByteArray>
+
+    /**
+     * PCM samples each output packet covers, which is what its RTP timestamp has to advance by. Not
+     * necessarily the input frame size: Android's AAC-ELD encoder emits 512-sample frames whatever it
+     * is fed, and stamping those as 480 ran the audio clock 6% slow.
+     */
+    val frameSamples: Int get() = 0
     fun release()
 }
 
@@ -64,6 +71,30 @@ private const val ELD_FRAME_SAMPLES = 480
  * 0, ldSbrPresentFlag 0, and ELDEXT_TERM. Apple's exact ELD flags are an assumption until a capture
  * confirms them.
  */
+/** The frame length an ELD AudioSpecificConfig declares (its frameLengthFlag), or null if it is not ELD. */
+internal fun eldFrameLength(asc: ByteArray): Int? {
+    var bit = 0
+    fun read(count: Int): Int {
+        var value = 0
+        repeat(count) {
+            val byte = asc.getOrNull(bit / 8)?.toInt() ?: return -1
+            value = (value shl 1) or ((byte shr (7 - bit % 8)) and 1)
+            bit++
+        }
+        return value
+    }
+    var objectType = read(5)
+    if (objectType == 31) objectType = 32 + read(6)
+    if (objectType != 39) return null
+    if (read(4) == 15) read(24) // explicit sampling frequency
+    read(4) // channel configuration
+    return when (read(1)) {
+        1 -> 480
+        0 -> 512
+        else -> null
+    }
+}
+
 internal fun aacEldAudioSpecificConfig(sampleRate: Int): ByteArray {
     val frequencyIndex = when (sampleRate) {
         48_000 -> 3
@@ -110,6 +141,10 @@ private class BitWriter {
 }
 
 private class AacEldEncoder(payload: AudioPayload) : CallAudioEncoder {
+    /** Read from the encoder's AudioSpecificConfig once it emits one; ELD frames are 480 or 512. */
+    override var frameSamples = 512
+        private set
+
     private val codec = MediaCodec.createEncoderByType(AAC_MIME)
     private val info = MediaCodec.BufferInfo()
     private var ptsUs = 0L
@@ -139,7 +174,13 @@ private class AacEldEncoder(payload: AudioPayload) : CallAudioEncoder {
             val index = codec.dequeueOutputBuffer(info, 0)
             if (index < 0) break
             val buffer = codec.getOutputBuffer(index)
-            if (buffer != null && info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
+            if (buffer != null && info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) {
+                buffer.position(info.offset)
+                buffer.limit(info.offset + info.size)
+                val asc = ByteArray(info.size).also { buffer.get(it) }
+                eldFrameLength(asc)?.let { frameSamples = it }
+                Log.i("CallAudioCodecs", "AAC-ELD encoder config ${asc.joinToString("") { "%02x".format(it) }}: $frameSamples-sample frames")
+            } else if (buffer != null && info.size > 0) {
                 buffer.position(info.offset)
                 buffer.limit(info.offset + info.size)
                 out += ByteArray(info.size).also { buffer.get(it) }

@@ -67,6 +67,12 @@ interface CallMediaSink {
     /** The sender's camera orientation, clockwise degrees (0, 90, 180, 270). */
     fun onVideoRotation(participant: Long, degrees: Int)
 
+    /**
+     * Which of a participant's video streams are on. A stream that stops sends no last frame, so
+     * this is what takes a finished screen share or a turned-off camera off the screen.
+     */
+    fun onRemoteVideoState(participant: Long, camera: Boolean, screen: Boolean)
+
     fun onAudioFrame(participant: Long, payload: AudioPayload, frame: ByteArray)
 
     /** The remote side lost a picture and needs an IDR to recover. */

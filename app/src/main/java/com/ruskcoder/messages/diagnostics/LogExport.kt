@@ -112,6 +112,9 @@ object LogExport {
         Summary(characters, counts)
     }
 
+    /** This process's logcat as it stands, unredacted, for the in-app viewer. */
+    suspend fun currentLogcat(): String = withContext(Dispatchers.IO) { logcat() }
+
     private data class Section(val title: String, val body: String)
 
     private fun header(context: Context): String = buildString {

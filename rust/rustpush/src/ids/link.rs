@@ -1082,7 +1082,13 @@ impl QuickRelayAllocationsResponse {
         multiplex: Arc<MultiplexEndpoint>,
         state: Arc<std::sync::RwLock<LinkState>>,
     ) -> Result<(h3::client::Connection<h3_quinn::Connection, Bytes>, ConnectedLink), PushError> {
-        let mut client_crypto: ClientConfig = rustls_psk::ClientConfig::builder()
+        // Named explicitly: this rustls is built with both ring (for quinn) and aws-lc-rs (its
+        // default), and with two compiled in it refuses to pick a process default on its own.
+        // aws-lc-rs is the fork's own default, and with it the post-quantum key share it prefers.
+        let mut client_crypto: ClientConfig = rustls_psk::ClientConfig::builder_with_provider(
+                Arc::new(rustls_psk::crypto::aws_lc_rs::default_provider()))
+            .with_safe_default_protocol_versions()
+            .map_err(|e| PushError::IoError(std::io::Error::other(e)))?
             .with_root_certificates(RootCertStore::empty())
             .with_no_client_auth();
 
@@ -1160,6 +1166,16 @@ impl QuickRelayAllocationsResponse {
         client_config.transport_config(Arc::new(transport_config));
         endpoint.set_default_client_config(client_config);
 
+        info!("QR: QUIC connecting to relay {qr_addr} from {:?}", multiplex.inner.local_addr());
+        // A STUN binding request the relay (a TURN server) answers on its own, so whether anything
+        // comes back separates "UDP does not get through" from "the relay ignores our handshake".
+        // The reply is only logged; it is routed like any other TURN indication.
+        let mut stun = vec![0x00, 0x01, 0x00, 0x00, 0x21, 0x12, 0xa4, 0x42];
+        stun.extend_from_slice(&rand::random::<[u8; 12]>());
+        match multiplex.inner.send_to(&stun, qr_addr) {
+            Ok(_) => info!("QR: STUN probe sent to {qr_addr}"),
+            Err(err) => warn!("QR: STUN probe to {qr_addr} failed: {err}"),
+        }
         let conn = endpoint
             .connect(qr_addr, 
                 &std::net::Ipv4Addr::from_octets(target_ip).to_string()).unwrap()
@@ -2099,6 +2115,8 @@ impl MultiplexEndpoint {
             let mut datagram_size = [0u8; 2048];
             let mut total_direct_bytes = 0;
             let mut current_p2p_participant = None;
+            let mut heard_from_relay = false;
+            let mut heard_from_peers: std::collections::HashSet<SocketAddr> = Default::default();
             let local_relay_score = ICEAddressOrder {
                 address_score: score_rat(0),
                 is_relay: true,
@@ -2164,6 +2182,12 @@ impl MultiplexEndpoint {
                         match socket.socket.recv_from(&mut datagram_size) {
                             Ok((size, addr)) => {
                                 let packet = &datagram_size[..size];
+                                if addr == relay_server && !heard_from_relay {
+                                    heard_from_relay = true;
+                                    info!("QR: first packet from relay {addr}: {size} bytes");
+                                } else if addr != relay_server && heard_from_peers.insert(addr) {
+                                    info!("QR: packets arriving directly from {addr} ({size} bytes), not via the relay");
+                                }
                                 if addr == relay_server { // from relay
                                     let id: u16 = self.channel_id.load(Ordering::Relaxed);
                                     if packet.len() > 1 && (packet[0] & 0x60) == 0 {
@@ -2303,14 +2327,14 @@ impl AsyncUdpSocket for MultiplexEndpoint {
                 match self.inner.send_to(segment, transmit.destination) {
                     Ok(_) => {},
                     Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => return Err(err),
-                    Err(_) => {},
+                    Err(err) => warn!("QR: QUIC send to {} failed: {err}", transmit.destination),
                 }
             }
         } else {
             match self.inner.send_to(transmit.contents, transmit.destination) {
                 Ok(_) => {},
                 Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => return Err(err),
-                Err(_) => {},
+                Err(err) => warn!("QR: QUIC send to {} failed: {err}", transmit.destination),
             }
         }
         Ok(())

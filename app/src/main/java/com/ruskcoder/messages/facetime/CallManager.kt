@@ -5,6 +5,9 @@ import android.content.Intent
 import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
+import com.ruskcoder.messages.data.db.AppDatabase
+import com.ruskcoder.messages.data.db.toChatRecord
+import com.ruskcoder.messages.imessage.Handles
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -134,6 +137,30 @@ object CallManager {
     fun decline() {
         call?.transport?.decline()
         finish(null)
+    }
+
+    /** Ring more people into the current call. */
+    fun addToCall(handles: List<String>) {
+        if (handles.isEmpty()) return
+        val active = call ?: return
+        active.transport.addMembers(handles.map(Handles::normalize))
+    }
+
+    /**
+     * The conversation a call with [handles] belongs to, by its name in the chat list: the group
+     * whose members are exactly these people, or the one-to-one filed under the single handle.
+     * Null when there is no such conversation here.
+     */
+    suspend fun nameFor(handles: List<String>): String? {
+        val wanted = handles.map(Handles::key).toSet()
+        if (wanted.isEmpty()) return null
+        val chats = AppDatabase.get(appContext).chatDao().loadAll().map { it.toChatRecord() }
+        val match = if (wanted.size == 1) {
+            chats.firstOrNull { !it.group && Handles.key(it.id) in wanted }
+        } else {
+            chats.firstOrNull { it.group && it.members.map { m -> Handles.key(m.id) }.toSet() == wanted }
+        }
+        return match?.name?.takeIf { it.isNotBlank() }
     }
 
     fun hangUp() {

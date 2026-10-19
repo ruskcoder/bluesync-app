@@ -809,15 +809,21 @@ fun ChatScreen(
     }
     // FaceTime asks for the microphone, and the camera for video, before the call screen opens: the
     // camera starts capturing as soon as an outgoing video call is placed.
-    var pendingFaceTime by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+    // A group rings everyone in it (and joins instead, when they are already on a call together).
+    var pendingFaceTime by remember { mutableStateOf<Pair<List<String>, Boolean>?>(null) }
     val faceTimePermissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        pendingFaceTime?.let { (handle, video) ->
-            com.ruskcoder.messages.facetime.CallManager.placeCall(listOf(handle), identity.name, video)
+        pendingFaceTime?.let { (handles, video) ->
+            com.ruskcoder.messages.facetime.CallManager.placeCall(handles, identity.name, video)
         }
         pendingFaceTime = null
     }
     val faceTime = { video: Boolean ->
-        pendingFaceTime = com.ruskcoder.messages.imessage.Handles.normalize(chatId) to video
+        val handles = if (identity.group) {
+            identity.members.orEmpty().map { com.ruskcoder.messages.imessage.Handles.normalize(it.id) }
+        } else {
+            listOf(com.ruskcoder.messages.imessage.Handles.normalize(chatId))
+        }
+        pendingFaceTime = handles to video
         val wanted = buildList {
             add(Manifest.permission.RECORD_AUDIO)
             if (video) add(Manifest.permission.CAMERA)
@@ -2428,7 +2434,7 @@ fun ChatScreen(
                                     Icon(Icons.Rounded.MoreVert, contentDescription = "More", tint = headerIconTint)
                                 }
                                 AppDropdownMenu(expanded = headerMenuOpen, onDismissRequest = { headerMenuOpen = false }) {
-                                    if (!identity.group) {
+                                    if (!identity.group || !identity.members.isNullOrEmpty()) {
                                         AppMenuItem(
                                             text = { Text("FaceTime") },
                                             trailingIcon = { Icon(Icons.Rounded.Videocam, contentDescription = null) },

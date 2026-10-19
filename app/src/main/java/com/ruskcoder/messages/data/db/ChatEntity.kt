@@ -119,6 +119,30 @@ data class ChatEntity(
      * the instant rather than a flag for the same reason a snooze is: what matters is how long ago.
      */
     @ColumnInfo(name = "date_notified_anyways", defaultValue = "0") val dateNotifiedAnyways: Long = 0,
+
+    // --- shared and local identity (schema v14) -----------------------------------------------
+
+    /**
+     * A name for this conversation on this device only, in place of [name].
+     *
+     * [name] stays what Apple says the group is called, and keeps following renames from the other
+     * end underneath this. Null shows [name].
+     */
+    @ColumnInfo(name = "local_name") val localName: String? = null,
+    /** The group's own photo, as the last change from Apple (or from us) set it. A file uri. */
+    @ColumnInfo(name = "group_photo_uri") val groupPhotoUri: String? = null,
+    /** A photo for this conversation on this device only, in place of [groupPhotoUri]. */
+    @ColumnInfo(name = "local_photo_uri") val localPhotoUri: String? = null,
+    /**
+     * The background somebody in the conversation set for everyone, downloaded. A file uri.
+     *
+     * Shown when [wallpaperUri] (a picture of our own) is not set, unless [wallpaperOff].
+     */
+    @ColumnInfo(name = "shared_wallpaper_uri") val sharedWallpaperUri: String? = null,
+    /** Apple's sequence number for the shared background, so a late older change is ignored. */
+    @ColumnInfo(name = "shared_wallpaper_version", defaultValue = "0") val sharedWallpaperVersion: Long = 0,
+    /** The app's own wallpaper here, even though the conversation has a shared one. */
+    @ColumnInfo(name = "wallpaper_off", defaultValue = "0") val wallpaperOff: Boolean = false,
 )
 
 const val OVERRIDE_OFF = 0

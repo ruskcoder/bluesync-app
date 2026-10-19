@@ -21,7 +21,7 @@ use rustpush::{
         AVControlCommand, AVSession, AudioSender, ChannelFrame, ChannelMessage, ChannelType,
         DecoderConfiguration, ImageDescription, VCControlData, VCGenerateKeyFrame, VideoRotation, VideoSender,
     },
-    facetime::{FTClient, FTMessage, FTMode},
+    facetime::{FTClient, FTMember, FTMessage, FTMode, FTSession},
     APSMessage,
 };
 use tokio::sync::broadcast;
@@ -145,7 +145,14 @@ impl Session {
 impl FaceTime {
     /// Ring `handles` from our first handle. The call starts out ringing; media follows once
     /// somebody answers.
+    ///
+    /// When a call with exactly these people is already going on without us (a group call we
+    /// missed, declined or left), this joins that call instead of starting a second one beside it,
+    /// the way an iPhone's FaceTime button in a group offers "Join".
     pub async fn place_call(&self, handles: Vec<String>, video: bool) -> Result<Arc<FaceTimeCall>> {
+        if let Some(guid) = self.ongoing_with(&handles).await {
+            return self.join_call(guid, video).await;
+        }
         let my_handle = self
             .client
             .identity
@@ -168,6 +175,38 @@ impl FaceTime {
             return Err(err.into());
         }
         info!("FaceTime: call {guid} is ringing");
+        call.start_media().await;
+        Ok(call)
+    }
+
+    /// Join a call that is already going on, by its conversation id.
+    pub async fn join_call(&self, guid: String, video: bool) -> Result<Arc<FaceTimeCall>> {
+        self.client.set_local_interfaces(&local_interfaces()).await;
+        let remote = {
+            let state = self.client.state.read().await;
+            let session = state.sessions.get(&guid).ok_or_else(|| ImError::msg("That call is over"))?;
+            remote_members(session)
+        };
+        info!("FaceTime: joining ongoing call {guid} with {} other(s)", remote.len());
+        let call = self.track(&guid, remote, CallState::Connecting, video);
+        {
+            let mut state = self.client.state.write().await;
+            let joined = match state.sessions.get_mut(&guid) {
+                Some(session) => {
+                    if video {
+                        session.is_video = true;
+                    }
+                    self.client.join(session, false).await.map_err(ImError::from)
+                }
+                None => Err(ImError::msg("That call is over")),
+            };
+            if let Err(err) = joined {
+                warn!("FaceTime: joining call {guid} failed: {err}");
+                drop(state);
+                self.forget(&guid);
+                return Err(err);
+            }
+        }
         call.start_media().await;
         Ok(call)
     }
@@ -199,6 +238,22 @@ impl FaceTime {
         call.media.video_on.store(video, Ordering::Relaxed);
         calls.insert(guid.to_string(), call.clone());
         call
+    }
+
+    /// A call somebody else is in right now whose other members are exactly `handles`, and that we
+    /// are not connected to.
+    async fn ongoing_with(&self, handles: &[String]) -> Option<String> {
+        let wanted: std::collections::HashSet<String> = handles.iter().map(|h| h.to_lowercase()).collect();
+        let token = { use base64::Engine; base64::engine::general_purpose::STANDARD.encode(self.client.conn.get_token().await) };
+        let state = self.client.state.read().await;
+        state.sessions.values()
+            .filter(|s| s.connection.is_none() && !self.calls.lock().unwrap().contains_key(&s.group_id))
+            .filter(|s| s.participants.values().any(|p| p.active.is_some() && p.token.as_deref() != Some(token.as_str())))
+            .find(|s| {
+                let members: std::collections::HashSet<String> = remote_members(s).iter().map(|h| h.to_lowercase()).collect();
+                members == wanted
+            })
+            .map(|s| s.group_id.clone())
     }
 
     fn call(&self, guid: &str) -> Option<Arc<FaceTimeCall>> {
@@ -263,18 +318,23 @@ impl FaceTime {
             if !matches!(session.mode, Some(FTMode::Incoming)) {
                 return;
             }
-            let remote: Vec<String> = session
-                .members
-                .iter()
-                .map(|m| m.handle.clone())
-                .filter(|h| !session.my_handles.contains(h))
-                .collect();
+            let remote = remote_members(session);
             let caller = remote.first().cloned().unwrap_or_default();
             (caller, remote, session.is_video)
         };
         let call = self.track(guid, remote, CallState::RingingIn, video);
         self.listener.on_incoming_call(call, caller, video);
     }
+}
+
+/// Everyone in a conversation but us.
+fn remote_members(session: &FTSession) -> Vec<String> {
+    session
+        .members
+        .iter()
+        .map(|m| m.handle.clone())
+        .filter(|h| !session.my_handles.contains(h))
+        .collect()
 }
 
 /// The senders for one call, rebuilt whenever the AV session changes what we should send on.
@@ -435,6 +495,20 @@ impl FaceTimeCall {
             }
         }
         self.finish(None);
+        Ok(())
+    }
+
+    /// Bring more people into the call. Apple rings them; they show up through the usual
+    /// participant updates once they answer.
+    pub async fn add_members(&self, handles: Vec<String>) -> Result<()> {
+        let mut state = self.client.state.write().await;
+        let session = state.sessions.get_mut(&self.guid).ok_or_else(|| ImError::msg("The call is gone"))?;
+        let members = handles.into_iter().map(|handle| FTMember { nickname: None, handle }).collect();
+        if let Err(err) = self.client.add_members(session, members, false, None).await {
+            warn!("FaceTime: adding to call {} failed: {err} ({err:?})", self.guid);
+            return Err(err.into());
+        }
+        info!("FaceTime: added members to call {}", self.guid);
         Ok(())
     }
 

@@ -18,10 +18,18 @@ class RustFaceTimeBackend(private val facetime: FaceTime) : FaceTimeBackend {
         RustCallTransport(facetime.placeCall(handles, video))
 }
 
-/** Hands calls that ring this device to [CallManager]. */
+/** Hands calls that ring this device to [CallManager], named the way the chat list names them. */
 class RustFaceTimeListener : FaceTimeListener {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     override fun onIncomingCall(call: FaceTimeCall, caller: String, video: Boolean) {
-        CallManager.onIncomingCall(RustCallTransport(call), displayHandle(caller), video)
+        val transport = RustCallTransport(call)
+        scope.launch {
+            val name = runCatching { CallManager.nameFor(transport.remoteHandles) }
+                .onFailure { Log.w("RustFaceTimeListener", "Could not name incoming call", it) }
+                .getOrNull()
+            CallManager.onIncomingCall(transport, name ?: displayHandle(caller), video)
+        }
     }
 }
 
@@ -61,6 +69,8 @@ class RustCallTransport(private val call: FaceTimeCall) : CallTransport {
     override fun decline() = signal("decline") { call.decline() }
 
     override fun hangUp() = signal("hang up") { call.hangUp() }
+
+    override fun addMembers(handles: List<String>) = signal("add members") { call.addMembers(handles) }
 
     override fun setMuted(muted: Boolean) = call.setMuted(muted)
 

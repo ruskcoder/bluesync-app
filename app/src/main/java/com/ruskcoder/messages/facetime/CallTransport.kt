@@ -29,6 +29,9 @@ interface CallTransport {
     /** Leave the call, outgoing ringing included. */
     fun hangUp()
 
+    /** Ring more people into the call; they appear as participants once they answer. */
+    fun addMembers(handles: List<String>)
+
     fun setMuted(muted: Boolean)
 
     /** Start or stop publishing the camera stream. */

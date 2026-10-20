@@ -50,6 +50,20 @@ data class ChatRecord(
     val dateNotifiedAnyways: Long = 0,
     /** Put away in Archived; see `ChatEntity.archived`. */
     val archived: Boolean = false,
+    /**
+     * The name, photo and background this conversation shares with everyone in it, and whether
+     * this device shows its own instead. [name] and [wallpaperUri] are already the ones to show;
+     * these are for the screens that offer to change them.
+     */
+    val sharedName: String = "",
+    val hasLocalName: Boolean = false,
+    /** The group's photo to show: ours if we set one here, else the group's. Null draws faces. */
+    val groupPhotoUri: String? = null,
+    val sharedGroupPhotoUri: String? = null,
+    val hasLocalPhoto: Boolean = false,
+    val sharedWallpaperUri: String? = null,
+    val localWallpaperUri: String? = null,
+    val wallpaperOff: Boolean = false,
 )
 
 /**
@@ -119,6 +133,20 @@ data class Chat(
     val dateNotifiedAnyways: Long = 0,
     /** Put away in Archived, out of the main list until someone writes in it. */
     val archived: Boolean = false,
+    /**
+     * The name, photo and background this conversation shares with everyone in it, and whether
+     * this device shows its own instead. [name] and [wallpaperUri] are already the ones to show;
+     * these are for the screens that offer to change them.
+     */
+    val sharedName: String = "",
+    val hasLocalName: Boolean = false,
+    /** The group's photo to show: ours if we set one here, else the group's. Null draws faces. */
+    val groupPhotoUri: String? = null,
+    val sharedGroupPhotoUri: String? = null,
+    val hasLocalPhoto: Boolean = false,
+    val sharedWallpaperUri: String? = null,
+    val localWallpaperUri: String? = null,
+    val wallpaperOff: Boolean = false,
 )
 
 /**

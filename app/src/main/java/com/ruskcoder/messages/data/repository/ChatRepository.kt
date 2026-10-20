@@ -116,6 +116,9 @@ data class IMessageMessageTarget(val guid: String, val part: Long, val textLengt
     val replyPart: String get() = "$part:0:$textLength"
 }
 
+/** What a write to one of a conversation's stored pictures replaced, for the caller to delete. */
+data class SharedFileChange(val previous: String?)
+
 /**
  * The app's core conversation store, backed by Room. This is the Kotlin analogue of the RN app's
  * `context/chats.tsx`, with one structural simplification it didn't have available: Room's
@@ -249,7 +252,26 @@ class ChatRepository(
      * looking a message up by id.
      */
     fun allMessagesFlow(chatId: String): Flow<List<Message>> =
-        if (chatId.isBlank()) flowOf(emptyList()) else messageDao.observeForChat(chatId).map(ThreadMapper()::map)
+        if (chatId.isBlank()) {
+            flowOf(emptyList())
+        } else {
+            // Decoded off the main thread: the screens that read this collect it there, and a long
+            // conversation decoded on it froze the page on the way in and on every write after.
+            messageDao.observeForChat(chatId).map(ThreadMapper()::map).flowOn(Dispatchers.Default)
+        }
+
+    /**
+     * A conversation's attachments alone, oldest first, for the strip of shared media on the
+     * details pages. Asking for the whole thread to find its pictures decoded every message in it.
+     */
+    fun attachmentsFlow(chatId: String): Flow<List<Message>> =
+        if (chatId.isBlank()) {
+            flowOf(emptyList())
+        } else {
+            messageDao.observeAttachmentsForChat(chatId)
+                .map { rows -> rows.map { it.toStoredMessage().message } }
+                .flowOn(Dispatchers.Default)
+        }
 
     /**
      * Whether this conversation's messages are already in hand.
@@ -422,8 +444,47 @@ class ChatRepository(
 
     /** A picture behind this conversation only; null puts the app's own wallpaper back. */
     fun setWallpaper(chatId: String, uri: String?) {
-        scope.launch { chatDao.setWallpaper(chatId, uri) }
+        scope.launch { chatDao.setWallpaperChoice(chatId, uri, off = uri == null) }
     }
+
+    /** Drops our own picture and shows the one the conversation shares. */
+    fun useSharedWallpaper(chatId: String) {
+        scope.launch { chatDao.setWallpaperChoice(chatId, null, off = false) }
+    }
+
+    /**
+     * Records the conversation's shared background, unless [version] is older than the one held.
+     *
+     * Returns the file it replaced, for the caller to delete, or null when nothing changed hands.
+     */
+    suspend fun setSharedWallpaper(chatId: String, uri: String?, version: Long): SharedFileChange? {
+        val chat = chatDao.findById(chatId) ?: return null
+        if (version != 0L && version < chat.sharedWallpaperVersion) return null
+        chatDao.setSharedWallpaper(chatId, uri, version)
+        return SharedFileChange(chat.sharedWallpaperUri)
+    }
+
+    /** A name for this conversation on this device only; null goes back to the shared one. */
+    fun setLocalName(chatId: String, name: String?) {
+        scope.launch { chatDao.setLocalName(chatId, name?.trim()?.takeIf(String::isNotEmpty)) }
+    }
+
+    /** The group's photo as everyone sees it. Returns the file it replaced, for the caller to delete. */
+    suspend fun setGroupPhoto(chatId: String, uri: String?): SharedFileChange? {
+        val chat = chatDao.findById(chatId) ?: return null
+        chatDao.setGroupPhoto(chatId, uri)
+        return SharedFileChange(chat.groupPhotoUri)
+    }
+
+    /** A photo for this conversation on this device only; null goes back to the group's. */
+    suspend fun setLocalPhoto(chatId: String, uri: String?): SharedFileChange? {
+        val chat = chatDao.findById(chatId) ?: return null
+        chatDao.setLocalPhoto(chatId, uri)
+        return SharedFileChange(chat.localPhotoUri)
+    }
+
+    /** Whether a conversation with this id is stored, for events that name one without its people. */
+    suspend fun exists(chatId: String): Boolean = chatDao.findById(chatId) != null
 
     /** Sets this conversation's own read-receipt choice; null puts it back on the global setting. */
     fun setReadReceipts(chatId: String, enabled: Boolean?) {
@@ -628,9 +689,13 @@ class ChatRepository(
 
     private suspend fun upsertIdentity(identity: ChatIdentity) {
         val membersJson = identity.members?.toJson()
+        // A screen hands back the name it shows, which for a conversation named on this device
+        // is the local one. That must not become the conversation's shared name underneath it.
+        val stored = chatDao.findById(identity.id)
+        val name = if (stored?.localName != null && identity.name == stored.localName) stored.name else identity.name
         val updated = chatDao.updateIdentity(
             identity.id,
-            identity.name,
+            name,
             identity.color,
             identity.initials,
             identity.group,
@@ -1362,6 +1427,15 @@ class ChatRepository(
         return participants.firstOrNull { Handles.key(it) !in mine } ?: participants.first()
     }
 
+    /** Records the group version Apple was last told about, unless a newer one is already held. */
+    suspend fun raiseGroupVersion(chatId: String, version: Long) {
+        val chat = chatDao.findById(chatId) ?: return
+        if (version > chat.groupVersion) chatDao.setGroupVersion(chatId, version)
+    }
+
+    /** The group version Apple was last told about. */
+    suspend fun groupVersionOf(chatId: String): Long = chatDao.findById(chatId)?.groupVersion ?: 0
+
     /** Records the group version Apple was last told about. */
     suspend fun setGroupVersion(chatId: String, version: Long) {
         chatDao.setGroupVersion(chatId, version)
@@ -1568,7 +1642,13 @@ class ChatRepository(
     /** Replaces a group's roster; the group's name is re-derived from it unless `name` is given. */
     fun setMembers(chatId: String, members: List<GroupMember>, name: String? = null) {
         val resolved = name ?: nameFromMembers(members)
-        scope.launch { chatDao.setMembers(chatId, members.toJson(), resolved) }
+        scope.launch {
+            // The same guard as [upsertIdentity]: a screen passing back the name it shows must not
+            // turn a local name into the shared one.
+            val stored = chatDao.findById(chatId)
+            val shared = if (stored?.localName != null && resolved == stored.localName) stored.name else resolved
+            chatDao.setMembers(chatId, members.toJson(), shared)
+        }
     }
 
     fun deleteChat(chatId: String) {

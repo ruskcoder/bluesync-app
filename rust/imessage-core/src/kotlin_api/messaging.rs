@@ -4,10 +4,11 @@ use std::sync::Arc;
 
 use log::{info, warn};
 use rustpush::{
-    APSMessage, Attachment, Balloon, BalloonLayout, ChangeParticipantMessage, ConversationData,
-    EditMessage, ExtensionApp, IndexedMessagePart, MMCSFile, Message, MessageInst, MessagePart,
+    APSMessage, Attachment, AttachmentType, Balloon, BalloonLayout, ChangeParticipantMessage, ConversationData,
+    EditMessage, ExtensionApp, IconChangeMessage, IndexedMessagePart, MMCSFile, Message, MessageInst, MessagePart,
     MessageParts, MessageType, NSDictionaryClass, NormalMessage, PushError, ReactMessage,
-    PartExtension, ReactMessageType, Reaction, RenameMessage, TextEffect, TextFlags, TextFormat, UnsendMessage,
+    PartExtension, ReactMessageType, Reaction, RenameMessage, SetTranscriptBackgroundMessage, TextEffect, TextFlags,
+    TextFormat, UnsendMessage,
     statuskit::StatusKitMessage,
 };
 use std::collections::HashMap;
@@ -577,6 +578,34 @@ pub enum IncomingEvent {
         participants: Vec<String>,
         timestamp: u64,
     },
+    /// Somebody set or removed the group's photo.
+    ///
+    /// `token` goes to [`download_attachment`] for the picture; `None` means the photo was taken
+    /// off. `group_version` orders it against the other changes to the group, the same counter a
+    /// membership change carries.
+    GroupPhotoChanged {
+        guid: String,
+        chat: ChatTarget,
+        sender: String,
+        token: Option<String>,
+        group_version: u64,
+        timestamp: u64,
+    },
+    /// Somebody set or removed a conversation's shared background.
+    ///
+    /// Apple sends this with no conversation attached, only `chat_id`: a group's identifier for a
+    /// group, the other person's handle when it is our own device telling us about a one-to-one,
+    /// and nothing at all when the other person set it on our one-to-one, where the sender is the
+    /// conversation. `token` goes to [`download_chat_background`]; `None` means it was removed.
+    /// `version` only ever goes up, so an older one arriving late can be ignored.
+    ChatBackgroundChanged {
+        guid: String,
+        chat_id: Option<String>,
+        sender: String,
+        token: Option<String>,
+        version: u64,
+        timestamp: u64,
+    },
     /// A delivery failure Apple reported against a specific message.
     Failed {
         guid: String,
@@ -802,6 +831,20 @@ fn balloon_layout_strings(layout: &Option<BalloonLayout>) -> LayoutStrings {
             Some(tertiary_subcaption.clone()).filter(|s| !s.is_empty()),
         ),
         _ => (None, None, None, None, None, None),
+    }
+}
+
+/// An MMCS file that arrived outside a message's parts, wrapped so it can travel as the same
+/// token an attachment does. See [`AttachmentInfo::token`].
+fn mmcs_attachment(file: MMCSFile, name: &str) -> Attachment {
+    Attachment {
+        a_type: AttachmentType::MMCS(file),
+        part: 0,
+        uti_type: "public.data".to_string(),
+        mime: "application/octet-stream".to_string(),
+        name: name.to_string(),
+        iris: false,
+        genmoji: None,
     }
 }
 
@@ -1035,6 +1078,32 @@ fn to_event(inst: MessageInst, local_handles: &[String]) -> Option<IncomingEvent
             participants: change.new_participants,
             timestamp,
         }),
+
+        Message::IconChange(change) => Some(IncomingEvent::GroupPhotoChanged {
+            guid,
+            chat: chat?,
+            sender,
+            token: change.file.map(|file| api::save_attachment(&mmcs_attachment(file, "GroupPhotoImage"))),
+            group_version: change.group_version,
+            timestamp,
+        }),
+
+        Message::SetTranscriptBackground(background) => {
+            let (chat_id, version) = match &background {
+                SetTranscriptBackgroundMessage::Set { chat_id, bid, .. } => (chat_id.clone(), *bid),
+                SetTranscriptBackgroundMessage::Remove { chat_id, bid, .. } => (chat_id.clone(), *bid),
+            };
+            Some(IncomingEvent::ChatBackgroundChanged {
+                guid,
+                chat_id,
+                sender,
+                token: background
+                    .to_mmcs()
+                    .map(|file| api::save_attachment(&mmcs_attachment(file, "TranscriptBackground"))),
+                version,
+                timestamp,
+            })
+        }
 
         Message::Error(error) => Some(IncomingEvent::Failed {
             guid: error.for_uuid,
@@ -1588,6 +1657,29 @@ impl Session {
         .await
     }
 
+    /// Set the group's photo to the picture at `path`, or take it off with `None`.
+    ///
+    /// Apple wants a square picture (570x570 is what an iPhone sends); the caller prepares it. It
+    /// shares the participant list's version counter, so `group_version` must be one past the last.
+    pub async fn set_group_photo(
+        &self,
+        chat: ChatTarget,
+        path: Option<String>,
+        group_version: u64,
+    ) -> Result<String> {
+        let file = match path {
+            Some(path) => {
+                let mut reader = std::fs::File::open(&path)?;
+                let prepared = MMCSFile::prepare_put(&mut reader).await?;
+                reader.rewind()?;
+                Some(MMCSFile::new(&self.conn, &prepared, reader, |_sent, _total| {}).await?)
+            }
+            None => None,
+        };
+        self.dispatch(chat, Message::IconChange(IconChangeMessage { file, group_version }))
+            .await
+    }
+
     /// Replace a group's participant list, which is how members are both added and removed.
     ///
     /// `group_version` must increase with each change; Apple uses it to order concurrent edits.
@@ -1771,6 +1863,110 @@ pub async fn download_attachment(session: Arc<Session>, token: String, path: Str
         .get_attachment(&session.conn, &mut file, |_progress, _total| {})
         .await?;
     Ok(())
+}
+
+/// Fetch a shared background from [`IncomingEvent::ChatBackgroundChanged`] and write its picture
+/// to `path`.
+///
+/// What Apple sends is a poster package, not an image: a zip holding `watchBackground`, Apple's
+/// own flat rendering of the background, and `poster`, the PosterKit package an iPhone draws from.
+/// A photo background's photo is taken from the package at full size. Anything else — Apple's
+/// gradients and animated ones, a monogram, a Memoji — is shown as the rendering Apple sent with it,
+/// which is the same picture openbubbles drew.
+///
+/// The package is read loosely rather than through rustpush's poster parser: that parser insists
+/// on every configuration file it knows, and one Apple added or renamed failed the whole background.
+/// Returns false, writing nothing, only when the package holds no picture at all. A background
+/// that was taken off arrives with no token and never reaches this.
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn download_chat_background(session: Arc<Session>, token: String, path: String) -> Result<bool> {
+    let attachment = api::restore_attachment(token);
+    let mut payload = Vec::new();
+    attachment
+        .get_attachment(&session.conn, &mut payload, |_progress, _total| {})
+        .await?;
+
+    let Some(image) = background_image(&payload) else {
+        warn!("chat background held no picture ({} bytes)", payload.len());
+        return Ok(false);
+    };
+    let path = std::path::Path::new(&path);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, image)?;
+    Ok(true)
+}
+
+/// The picture in a transcript background payload; see [`download_chat_background`].
+fn background_image(payload: &[u8]) -> Option<Vec<u8>> {
+    let mut outer = zip::ZipArchive::new(std::io::Cursor::new(payload)).ok()?;
+
+    // A photo background's photo, from the PosterKit package.
+    let poster = zip_entry(&mut outer, "transcriptBackground/poster");
+    let photo = poster.as_deref().and_then(|poster| {
+        let mut inner = zip::ZipArchive::new(std::io::Cursor::new(poster)).ok()?;
+        let provider = zip_entry(&mut inner, "manifest.plist")
+            .and_then(|m| plist::Value::from_reader(std::io::Cursor::new(m)).ok())
+            .and_then(|m| {
+                m.as_dictionary()?
+                    .get("extensionIdentifier")?
+                    .as_string()
+                    .map(str::to_string)
+            });
+        if provider.as_deref() != Some("com.apple.PhotosUIPrivate.PhotosPosterProvider") {
+            return None;
+        }
+        // The photo is the largest picture in the layer stack; the others are the cut-out
+        // foreground and small previews.
+        largest_image(&mut inner, |name| name.contains("output.layerStack/"))
+    });
+    if photo.is_some() {
+        return photo;
+    }
+
+    // Apple's own rendering, which every kind carries.
+    let watch = zip_entry(&mut outer, "transcriptBackground/watchBackground")
+        .and_then(|w| plist::Value::from_reader(std::io::Cursor::new(w)).ok())
+        .and_then(|w| w.as_dictionary()?.get("backgroundImageData")?.as_data().map(<[u8]>::to_vec))
+        .filter(|data| is_image(data));
+    if watch.is_some() {
+        return watch;
+    }
+
+    // A package laid out some other way: whatever picture it holds.
+    largest_image(&mut outer, |_| true).or_else(|| {
+        let mut inner = zip::ZipArchive::new(std::io::Cursor::new(poster?)).ok()?;
+        largest_image(&mut inner, |_| true)
+    })
+}
+
+fn zip_entry<R: std::io::Read + Seek>(archive: &mut zip::ZipArchive<R>, name: &str) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut file = archive.by_name(name).ok()?;
+    let mut out = Vec::new();
+    file.read_to_end(&mut out).ok()?;
+    Some(out)
+}
+
+/// The largest JPEG, PNG or HEIC among the entries [wanted] accepts.
+fn largest_image<R: std::io::Read + Seek>(
+    archive: &mut zip::ZipArchive<R>,
+    wanted: impl Fn(&str) -> bool,
+) -> Option<Vec<u8>> {
+    let names: Vec<String> = archive.file_names().filter(|n| wanted(n)).map(str::to_string).collect();
+    names
+        .iter()
+        .filter_map(|name| zip_entry(archive, name))
+        .filter(|data| is_image(data))
+        .max_by_key(Vec::len)
+}
+
+/// Whether these bytes open as a JPEG, PNG or HEIC, the formats Android can draw.
+fn is_image(data: &[u8]) -> bool {
+    data.starts_with(&[0xFF, 0xD8, 0xFF])
+        || data.starts_with(&[0x89, b'P', b'N', b'G'])
+        || (data.len() > 12 && &data[4..8] == b"ftyp" && matches!(&data[8..12], b"heic" | b"heix" | b"mif1" | b"msf1" | b"hevc"))
 }
 
 /// Whether two spellings of a handle name the same person.

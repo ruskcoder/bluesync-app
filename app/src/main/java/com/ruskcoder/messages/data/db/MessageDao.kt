@@ -31,6 +31,10 @@ interface MessageDao {
     @Query("SELECT * FROM messages WHERE chat_id = :chatId ORDER BY created_at ASC, rowid ASC")
     fun observeForChat(chatId: String): Flow<List<MessageEntity>>
 
+    /** Only a conversation's attachments, for the details pages' strip of shared media. */
+    @Query("SELECT * FROM messages WHERE chat_id = :chatId AND kind = 'attachment' ORDER BY created_at ASC, rowid ASC")
+    fun observeAttachmentsForChat(chatId: String): Flow<List<MessageEntity>>
+
     /**
      * The newest [limit] messages of a conversation, oldest first.
      *

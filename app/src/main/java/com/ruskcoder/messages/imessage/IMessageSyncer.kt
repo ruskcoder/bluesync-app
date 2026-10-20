@@ -442,6 +442,8 @@ class IMessageSyncer(
             is IncomingEvent.Typing -> receiveTyping(event)
             is IncomingEvent.GroupRenamed -> receiveRename(event)
             is IncomingEvent.GroupParticipantsChanged -> receiveParticipants(event)
+            is IncomingEvent.GroupPhotoChanged -> receiveGroupPhoto(event)
+            is IncomingEvent.ChatBackgroundChanged -> receiveBackground(event)
             is IncomingEvent.Failed -> chats.receiveSendFailure(event.guid, event.message)
             is IncomingEvent.AppMessage -> receiveAppMessage(event)
             // Not a message and attached to none: it says only that somebody's phone will or will
@@ -1124,6 +1126,80 @@ class IMessageSyncer(
             wireGuid = event.guid,
             text = "${actorName(event.sender)} named the conversation \"${event.name}\"",
             mine = isMine(event.sender, event.chat),
+            at = event.timestamp.toLong(),
+        )
+    }
+
+    /**
+     * The group's photo, set or taken off by somebody in it.
+     *
+     * Ordered by the group's version the way openbubbles does it: a change older than the one
+     * already applied is dropped. The same version from someone else still applies, since a
+     * group that has never been changed sits at the same number on every device.
+     */
+    private suspend fun receiveGroupPhoto(event: IncomingEvent.GroupPhotoChanged) {
+        val chatId = Handles.chatId(event.chat, localKeys)
+        if (chats.isBlocked(chatId)) return
+        val mine = isMine(event.sender, event.chat)
+        val version = event.groupVersion.toLong()
+        val held = chats.groupVersionOf(chatId)
+        if (version < held || (version == held && mine && held != 0L)) return
+
+        val uri = event.token?.let { token -> downloads.fetchGroupPhoto(token) ?: return }
+        val change = chats.setGroupPhoto(chatId, uri)
+        if (change == null) {
+            downloads.deleteChatMedia(uri)
+            return
+        }
+        downloads.deleteChatMedia(change.previous)
+        chats.raiseGroupVersion(chatId, version)
+        chats.recordSystemMessage(
+            chatId = chatId,
+            wireGuid = event.guid,
+            text = if (uri != null) {
+                "${actorName(event.sender)} changed the group photo"
+            } else {
+                "${actorName(event.sender)} removed the group photo"
+            },
+            mine = mine,
+            at = event.timestamp.toLong(),
+        )
+    }
+
+    /**
+     * A conversation's shared background, set or taken off by somebody in it.
+     *
+     * The event names its conversation by `chat_id` alone. A group's identifier is the group's own
+     * id here; a handle — what our own devices send about a one-to-one — is the person; and none at
+     * all means the sender set it on our one-to-one with them.
+     */
+    private suspend fun receiveBackground(event: IncomingEvent.ChatBackgroundChanged) {
+        val named = event.chatId?.substringAfterLast(';')?.trim()?.takeIf { it.isNotEmpty() }
+        val chatId = when {
+            named == null -> Handles.key(event.sender)
+            named.contains('@') || named.startsWith('+') || named.startsWith("tel:") ||
+                named.all { it.isDigit() } -> Handles.key(named)
+            else -> named
+        }
+        if (!chats.exists(chatId) || chats.isBlocked(chatId)) return
+
+        val uri = when (val token = event.token) {
+            null -> null
+            else -> downloads.fetchChatBackground(token).getOrElse { return }
+        }
+        val change = chats.setSharedWallpaper(chatId, uri, event.version.toLong())
+        if (change == null) {
+            // Older than the background already held: nothing shows this one.
+            downloads.deleteChatMedia(uri)
+            return
+        }
+        downloads.deleteChatMedia(change.previous)
+        val actor = actorName(event.sender)
+        chats.recordSystemMessage(
+            chatId = chatId,
+            wireGuid = event.guid,
+            text = if (uri != null) "$actor changed the chat background" else "$actor removed the chat background",
+            mine = Handles.key(event.sender) in localKeys,
             at = event.timestamp.toLong(),
         )
     }

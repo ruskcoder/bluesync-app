@@ -762,6 +762,13 @@ fun MessageBubble(
  */
 private val FailedBadgeInset = BubbleRowInset
 
+/**
+ * How far a failed message's bubble is pushed in from where it would otherwise sit: the badge and
+ * the inset beside it. The line under the bubble moves over by the same amount, or "Not Delivered"
+ * stays at the old edge and runs into the bubble's corner.
+ */
+val FailedBadgeShift = FailedBadgeTouchTarget + FailedBadgeInset
+
 private fun Modifier.offsetBy(x: Dp, y: Dp): Modifier = this.offset(x = x, y = y)
 
 /**

@@ -119,19 +119,27 @@ fun ChatSettingsSection(
             },
             onClick = { chatRepository.setMuted(chat.id, !chat.muted) },
         )
+        // A tap always picks a picture of your own. What the conversation shares stays underneath
+        // it, so the line under the title offers the two ways back: to the shared one, or to the
+        // app's own wallpaper.
+        //
+        // "Use shared" is offered even before a shared background has arrived: one set before this
+        // device joined is never sent again, and choosing it means the next one shows.
+        val useShared = "Use shared" to { chatRepository.useSharedWallpaper(chat.id) }
+        val useDefault = "Use default" to { chatRepository.setWallpaper(chat.id, null) }
+        val wallpaperLine: Pair<String, List<Pair<String, () -> Unit>>> = when {
+            chat.localWallpaperUri != null -> "Custom" to listOf(useShared, useDefault)
+            chat.wallpaperOff -> "Default" to listOf(useShared)
+            chat.sharedWallpaperUri != null -> "Shared" to listOf(useDefault)
+            // Following the shared one, which nobody has set: the app's own until somebody does.
+            else -> "Default" to emptyList()
+        }
         ChatOption(
             icon = Icons.Outlined.Wallpaper,
             title = "Wallpaper",
-            description = if (chat.wallpaperUri != null) "A picture of your own" else "Follows the app",
+            subtitle = { SubtitleLinks(wallpaperLine.first, wallpaperLine.second) },
             onClick = {
                 pickWallpaper.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-            },
-            // Nothing to remove until there is a picture to remove, so the row is a plain chevron
-            // until then.
-            trailing = if (chat.wallpaperUri == null) {
-                null
-            } else {
-                { TextButton(onClick = { chatRepository.setWallpaper(chat.id, null) }) { Text("Remove") } }
             },
         )
         // Both follow the switches on the Chats page until touched here; touching one pins this
@@ -291,15 +299,22 @@ private fun ChatOption(
 
 /** The subtitle on a switch that no longer follows the app-wide one, with the way back to it. */
 @Composable
-private fun ManuallySet(onReset: () -> Unit) {
+private fun ManuallySet(onReset: () -> Unit) = SubtitleLinks("Manually Set", listOf("Reset" to onReset))
+
+/** A row's subtitle: what it is set to, then the bold words that change it. */
+@Composable
+private fun SubtitleLinks(label: String, links: List<Pair<String, () -> Unit>>) {
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("Manually Set")
-        Text(
-            "Reset",
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.clickable(onClick = onReset),
-        )
+        Text(label)
+        links.forEach { (text, onClick) ->
+            Text("·")
+            Text(
+                text,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.clickable(onClick = onClick),
+            )
+        }
     }
 }
 

@@ -130,7 +130,7 @@ fun ContactScreen(
     // squares and the number beside it a constant, which told you nothing about the conversation
     // you were looking at and was the same on every one of them.
     // Every message, not the chat screen's window — shared media is the whole conversation's.
-    val thread by remember(chatId) { chatRepository.allMessagesFlow(chatId) }.collectAsStateWithLifecycle(emptyList())
+    val thread by remember(chatId) { chatRepository.attachmentsFlow(chatId) }.collectAsStateWithLifecycle(emptyList())
     val media = remember(thread) { sharedMediaOf(thread) }
 
     val name = contact?.name ?: chat?.name ?: "Unknown"

@@ -2342,6 +2342,7 @@ fun ChatScreen(
                                             fallbackInitials = identity.initials,
                                             fallbackColor = MaterialTheme.colorScheme.primaryContainer,
                                             size = 40.dp,
+                                            photoUri = chat?.groupPhotoUri,
                                         )
                                     } else {
                                         Avatar(

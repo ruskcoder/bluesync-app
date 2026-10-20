@@ -18,7 +18,7 @@ import androidx.sqlite.execSQL
  * version at the RN app's final shape rather than replaying that app's incremental
  * ALTER TABLE history — that history only mattered for upgrading an already-installed app.
  */
-@Database(entities = [ChatEntity::class, MessageEntity::class, MessageFts::class], version = 13, exportSchema = true)
+@Database(entities = [ChatEntity::class, MessageEntity::class, MessageFts::class], version = 14, exportSchema = true)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun chatDao(): ChatDao
     abstract fun messageDao(): MessageDao
@@ -205,6 +205,24 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * A conversation's name, photo and background, kept in two copies: what the conversation
+         * shares with everyone in it, and what this device shows instead.
+         *
+         * Everything starts empty, so an existing install shows what it showed before: the name it
+         * had, the faces of the people in it, and the wallpaper picked here if there was one.
+         */
+        internal val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(connection: SQLiteConnection) {
+                connection.execSQL("ALTER TABLE chats ADD COLUMN local_name TEXT")
+                connection.execSQL("ALTER TABLE chats ADD COLUMN group_photo_uri TEXT")
+                connection.execSQL("ALTER TABLE chats ADD COLUMN local_photo_uri TEXT")
+                connection.execSQL("ALTER TABLE chats ADD COLUMN shared_wallpaper_uri TEXT")
+                connection.execSQL("ALTER TABLE chats ADD COLUMN shared_wallpaper_version INTEGER NOT NULL DEFAULT 0")
+                connection.execSQL("ALTER TABLE chats ADD COLUMN wallpaper_off INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         /** Room's own content-sync triggers for [MessageFts], as its generated schema spells them. */
         private val FTS_TRIGGERS = listOf(
             "CREATE TRIGGER IF NOT EXISTS room_fts_content_sync_messages_fts_BEFORE_UPDATE BEFORE UPDATE ON `messages` BEGIN DELETE FROM `messages_fts` WHERE `docid`=OLD.`rowid`; END",
@@ -219,7 +237,7 @@ abstract class AppDatabase : RoomDatabase() {
                     .addMigrations(
                         MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6,
                         MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11,
-                        MIGRATION_11_12, MIGRATION_12_13,
+                        MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14,
                     )
                     .build()
                     .also { instance = it }

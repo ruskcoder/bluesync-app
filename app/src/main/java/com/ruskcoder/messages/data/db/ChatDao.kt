@@ -222,6 +222,21 @@ interface ChatDao {
     @Query("UPDATE chats SET group_version = :version WHERE id = :id")
     suspend fun setGroupVersion(id: String, version: Long)
 
+    @Query("UPDATE chats SET local_name = :name WHERE id = :id")
+    suspend fun setLocalName(id: String, name: String?)
+
+    @Query("UPDATE chats SET group_photo_uri = :uri WHERE id = :id")
+    suspend fun setGroupPhoto(id: String, uri: String?)
+
+    @Query("UPDATE chats SET local_photo_uri = :uri WHERE id = :id")
+    suspend fun setLocalPhoto(id: String, uri: String?)
+
+    @Query("UPDATE chats SET shared_wallpaper_uri = :uri, shared_wallpaper_version = :version WHERE id = :id")
+    suspend fun setSharedWallpaper(id: String, uri: String?, version: Long)
+
+    @Query("UPDATE chats SET wallpaper_uri = :uri, wallpaper_off = :off WHERE id = :id")
+    suspend fun setWallpaperChoice(id: String, uri: String?, off: Boolean)
+
     @Query("UPDATE chats SET unread = :unread WHERE id = :id")
     suspend fun setUnread(id: String, unread: Int)
 

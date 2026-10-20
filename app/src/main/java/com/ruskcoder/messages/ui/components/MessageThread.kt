@@ -1984,6 +1984,9 @@ private fun MessageThreadRow(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(start = metaGroupGutter)
+                    // Under a failed message the bubble has stepped aside for its badge, so the
+                    // line steps aside with it — see [FailedBadgeShift].
+                    .padding(end = if (failure != null && row.message.mine) FailedBadgeShift else 0.dp)
                     // Below the caption, so the caption itself stays against its bubble — see
                     // [AppleThreadGap]. Present whether or not the caption is, since what it holds
                     // apart is this message and the next.

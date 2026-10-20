@@ -13,6 +13,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import uniffi.imessage_core.AttachmentInfo
 import uniffi.imessage_core.downloadAttachment
+import uniffi.imessage_core.downloadChatBackground
+import com.ruskcoder.messages.util.ChatMedia
 import com.ruskcoder.messages.util.saveAttachmentToDevice
 
 /**
@@ -71,6 +73,43 @@ class AttachmentDownloads(
             null
         }
     }
+
+    /** A group photo from Apple, saved under [ChatMedia]. Null when it did not arrive. */
+    suspend fun fetchGroupPhoto(token: String): String? {
+        val target = ChatMedia.newFile(context, "group-photo")
+        return try {
+            downloadAttachment(service.session(), token, target.absolutePath)
+            target.toUri().toString()
+        } catch (e: Exception) {
+            Log.w(TAG, "could not download a group photo", e)
+            target.delete()
+            null
+        }
+    }
+
+    /**
+     * A shared background from Apple, saved under [ChatMedia].
+     *
+     * Success with null is a background that has no picture to show, which is what an iPhone sends
+     * when one is taken off; a failure is one that did not arrive.
+     */
+    suspend fun fetchChatBackground(token: String): Result<String?> {
+        val target = ChatMedia.newFile(context, "background")
+        return try {
+            if (downloadChatBackground(service.session(), token, target.absolutePath)) {
+                Result.success(target.toUri().toString())
+            } else {
+                Result.success(null)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "could not download a chat background", e)
+            target.delete()
+            Result.failure(e)
+        }
+    }
+
+    /** Drops a picture [fetchGroupPhoto] or [fetchChatBackground] stored, once nothing shows it. */
+    fun deleteChatMedia(uri: String?) = ChatMedia.delete(uri)
 
     /** Resume a download whose durable MMCS token survived a process restart. */
     suspend fun resume(row: MessageEntity): Attachment? {

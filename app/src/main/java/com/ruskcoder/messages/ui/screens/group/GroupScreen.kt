@@ -1,5 +1,8 @@
 package com.ruskcoder.messages.ui.screens.group
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -48,12 +51,19 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.net.toUri
+import com.ruskcoder.messages.util.ChatMedia
+import java.io.File
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.draw.clip
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ruskcoder.messages.data.model.Contact
 import com.ruskcoder.messages.data.model.GroupMember
@@ -107,18 +117,49 @@ fun GroupScreen(
     var menuOpen by remember { mutableStateOf(false) }
     var contacts by remember { mutableStateOf<List<Contact>>(emptyList()) }
 
+    // A new name or photo waiting on the one question both ask: is it for everyone in the group,
+    // or only for this device.
+    var pendingName by remember { mutableStateOf<String?>(null) }
+    var pendingPhoto by remember { mutableStateOf<File?>(null) }
+    var photoMenuOpen by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
     fun commitName() {
         editingName = false
         val next = nameDraft.trim()
-        if (next.isNotEmpty() && next != chat?.name) {
+        if (next.isNotEmpty() && next != chat?.name) pendingName = next
+    }
+
+    fun applyName(next: String, everyone: Boolean) {
+        if (everyone) {
+            chatRepository.setLocalName(chatId, null)
             chatRepository.setMembers(chatId, members, next)
             imessageSender.renameGroup(chatId, next)
+        } else {
+            chatRepository.setLocalName(chatId, next)
         }
     }
 
+    fun applyPhoto(photo: File, everyone: Boolean) {
+        scope.launch {
+            if (everyone) {
+                chatRepository.setLocalPhoto(chatId, null)?.previous?.let(ChatMedia::delete)
+                imessageSender.setGroupPhoto(chatId, photo)
+            } else {
+                chatRepository.setLocalPhoto(chatId, photo.toUri().toString())?.previous?.let(ChatMedia::delete)
+            }
+        }
+    }
+
+    val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) scope.launch { pendingPhoto = ChatMedia.squarePhoto(context, uri) }
+    }
+    fun choosePhoto() = pickPhoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+
     // The pictures actually in this conversation, newest first.
     // Every message, not the chat screen's window — shared media is the whole conversation's.
-    val thread by remember(chatId) { chatRepository.allMessagesFlow(chatId) }.collectAsStateWithLifecycle(emptyList())
+    val thread by remember(chatId) { chatRepository.attachmentsFlow(chatId) }.collectAsStateWithLifecycle(emptyList())
     val media = remember(thread) { sharedMediaOf(thread) }
 
     val scroll = rememberScrollState()
@@ -131,7 +172,15 @@ fun GroupScreen(
         name = chat?.name ?: "Group",
         subtitle = if (members.size == 1) "1 person" else "${members.size} people",
         scroll = scroll,
-        avatar = { size -> GroupAvatarCluster(members = members, onCameraClick = {}, size = size) },
+        avatar = { size ->
+            GroupAvatarCluster(
+                members = members,
+                // Straight to the picker while there is nothing to take off or go back to.
+                onCameraClick = { if (chat?.groupPhotoUri != null) photoMenuOpen = true else choosePhoto() },
+                size = size,
+                photoUri = chat?.groupPhotoUri,
+            )
+        },
         onNameClick = { nameDraft = chat?.name ?: ""; editingName = true },
         navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") } },
         actions = {
@@ -147,6 +196,12 @@ fun GroupScreen(
                     trailingIcon = { Icon(Icons.Outlined.DriveFileRenameOutline, contentDescription = null) },
                     onClick = { menuOpen = false; nameDraft = chat?.name ?: ""; editingName = true },
                 )
+                if (chat?.hasLocalName == true) {
+                    AppMenuItem(
+                        text = { Text("Use group's name") },
+                        onClick = { menuOpen = false; chatRepository.setLocalName(chatId, null) },
+                    )
+                }
                 AppMenuDivider()
                 AppMenuItem(
                     text = { Text("Leave group") },
@@ -279,6 +334,49 @@ fun GroupScreen(
         )
     }
 
+    pendingName?.let { next ->
+        ShareChoiceDialog(
+            title = "Rename for everyone?",
+            message = "Everyone in the group sees \"$next\", or only you do, on this device.",
+            onDismiss = { pendingName = null },
+            onChoose = { everyone -> pendingName = null; applyName(next, everyone) },
+        )
+    }
+
+    pendingPhoto?.let { photo ->
+        ShareChoiceDialog(
+            title = "Change photo for everyone?",
+            message = "Everyone in the group sees the new photo, or only you do, on this device.",
+            onDismiss = { pendingPhoto = null; photo.delete() },
+            onChoose = { everyone -> pendingPhoto = null; applyPhoto(photo, everyone) },
+        )
+    }
+
+    if (photoMenuOpen && chat != null) {
+        AppDialog(
+            title = "Group photo",
+            onDismiss = { photoMenuOpen = false },
+            content = {
+                PhotoMenuRow("Choose a photo") { photoMenuOpen = false; choosePhoto() }
+                if (chat.hasLocalPhoto) {
+                    PhotoMenuRow(if (chat.sharedGroupPhotoUri != null) "Use group's photo" else "Remove photo") {
+                        photoMenuOpen = false
+                        scope.launch { chatRepository.setLocalPhoto(chatId, null)?.previous?.let(ChatMedia::delete) }
+                    }
+                }
+                if (chat.sharedGroupPhotoUri != null) {
+                    PhotoMenuRow("Remove for everyone", destructive = true) {
+                        photoMenuOpen = false
+                        imessageSender.setGroupPhoto(chatId, null)
+                    }
+                }
+            },
+            buttons = {
+                TextButton(onClick = { photoMenuOpen = false }) { Text("Cancel", color = Color.White) }
+            },
+        )
+    }
+
     if (showLeaveConfirm) {
         // The app's own glass rather than Material's opaque card: this is asked from a frosted page,
         // and a solid white slab dropped on top of one reads as a different app's dialog.
@@ -326,5 +424,34 @@ private fun GroupOption(icon: ImageVector, title: String, description: String? =
         // the panel is made of and read as a card sitting on the page instead of part of it.
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         modifier = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier,
+    )
+}
+
+/** The question a new group name or photo asks before it goes anywhere. */
+@Composable
+private fun ShareChoiceDialog(title: String, message: String, onDismiss: () -> Unit, onChoose: (everyone: Boolean) -> Unit) {
+    AppDialog(
+        title = title,
+        message = message,
+        onDismiss = onDismiss,
+        buttons = {
+            TextButton(onClick = { onChoose(false) }) { Text("Only me", color = Color.White) }
+            TextButton(onClick = { onChoose(true) }) { Text("Everyone", color = Color.White) }
+        },
+    )
+}
+
+/** One line of the photo dialog. Plain rows, the way the snooze dialog's are: picking one does it. */
+@Composable
+private fun PhotoMenuRow(label: String, destructive: Boolean = false, onClick: () -> Unit) {
+    Text(
+        label,
+        style = MaterialTheme.typography.bodyLarge,
+        color = if (destructive) MaterialTheme.colorScheme.error else Color.Unspecified,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 24.dp, vertical = 14.dp),
     )
 }

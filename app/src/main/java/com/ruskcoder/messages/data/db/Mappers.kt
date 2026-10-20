@@ -82,7 +82,7 @@ fun previewTextFor(kind: String, body: String): String = when {
 
 fun ChatEntity.toChatRecord(): ChatRecord = ChatRecord(
     id = id,
-    name = name,
+    name = localName ?: name,
     color = color,
     initials = initials,
     group = isGroup,
@@ -96,13 +96,22 @@ fun ChatEntity.toChatRecord(): ChatRecord = ChatRecord(
     photoUri = photoUri,
     pinned = pinned,
     snoozedUntil = snoozedUntil,
-    wallpaperUri = wallpaperUri,
+    // Ours, else the conversation's unless we turned it off here.
+    wallpaperUri = wallpaperUri ?: sharedWallpaperUri.takeUnless { wallpaperOff },
     readReceipts = readReceipts.toOverride(),
     typingIndicators = typingIndicators.toOverride(),
     blocked = blocked,
     notifsSilenced = notifsSilenced,
     dateNotifiedAnyways = dateNotifiedAnyways,
     archived = archived,
+    sharedName = name,
+    hasLocalName = localName != null,
+    groupPhotoUri = localPhotoUri ?: groupPhotoUri,
+    sharedGroupPhotoUri = groupPhotoUri,
+    hasLocalPhoto = localPhotoUri != null,
+    sharedWallpaperUri = sharedWallpaperUri,
+    localWallpaperUri = wallpaperUri,
+    wallpaperOff = wallpaperOff,
 )
 
 fun List<GroupMember>.toJson(): String = appJson.encodeToString(ListSerializer(GroupMember.serializer()), this)
@@ -267,6 +276,14 @@ fun ChatRecord.toChat(): Chat = Chat(
     notifsSilenced = notifsSilenced,
     dateNotifiedAnyways = dateNotifiedAnyways,
     archived = archived,
+    sharedName = sharedName,
+    hasLocalName = hasLocalName,
+    groupPhotoUri = groupPhotoUri,
+    sharedGroupPhotoUri = sharedGroupPhotoUri,
+    hasLocalPhoto = hasLocalPhoto,
+    sharedWallpaperUri = sharedWallpaperUri,
+    localWallpaperUri = localWallpaperUri,
+    wallpaperOff = wallpaperOff,
 )
 
 /**

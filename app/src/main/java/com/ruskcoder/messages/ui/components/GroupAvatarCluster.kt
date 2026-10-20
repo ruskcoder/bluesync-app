@@ -55,7 +55,21 @@ fun GroupAvatarCluster(
     onCameraClick: () -> Unit,
     modifier: Modifier = Modifier,
     size: Dp = ClusterSize,
+    /** The group's own photo. Drawn in place of the faces, with the same camera badge on it. */
+    photoUri: String? = null,
 ) {
+    if (photoUri != null) {
+        Box(modifier = modifier.size(size)) {
+            Avatar(
+                initials = members.firstOrNull()?.initials.orEmpty(),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                size = size,
+                photoUri = photoUri,
+            )
+            if (size >= CameraVisibleFrom) CameraBadge(onCameraClick, Modifier.align(Alignment.BottomEnd))
+        }
+        return
+    }
     val shown = members.take(MAX_CIRCLES)
     val overflow = members.size - shown.size
     val tiles = (shown.size + if (overflow > 0) 1 else 0).coerceAtLeast(1)
@@ -110,23 +124,25 @@ fun GroupAvatarCluster(
             }
             // Bottom-right of the cluster, the way a profile photo's camera badge sits — not on top
             // of the first face.
-            if (size >= CameraVisibleFrom) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .size(CameraButton)
-                        .background(MaterialTheme.colorScheme.primaryContainer, CircleShape)
-                        .clickable(onClick = onCameraClick),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        Icons.Filled.CameraAlt,
-                        contentDescription = "Set group photo",
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-            }
+            if (size >= CameraVisibleFrom) CameraBadge(onCameraClick, Modifier.align(Alignment.BottomEnd))
         }
+    }
+}
+
+@Composable
+private fun CameraBadge(onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .size(CameraButton)
+            .background(MaterialTheme.colorScheme.primaryContainer, CircleShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            Icons.Filled.CameraAlt,
+            contentDescription = "Set group photo",
+            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+            modifier = Modifier.size(20.dp),
+        )
     }
 }

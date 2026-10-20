@@ -1,5 +1,7 @@
 package com.ruskcoder.messages.imessage
 
+import androidx.core.net.toUri
+import com.ruskcoder.messages.util.ChatMedia
 import android.content.Context
 import android.net.Uri
 import android.os.SystemClock
@@ -1745,6 +1747,35 @@ class IMessageSender(
             val target = chats.imessageTarget(chatId) ?: return@launch
             runCatching { service.session().renameGroup(target.toCore(), name) }
                 .onFailure { Log.w(TAG, "rename failed", it) }
+        }
+    }
+
+    /**
+     * Sets the group's photo for everyone in it, or takes it off with null.
+     *
+     * [photo] is already the square picture Apple wants — see [ChatMedia.squarePhoto] — and is
+     * kept as the group's photo here once the change is on its way. Bumps the group's version, the
+     * counter a membership change shares.
+     */
+    fun setGroupPhoto(chatId: String, photo: File?) {
+        scope.launch {
+            val target = chats.imessageTarget(chatId)
+            if (target == null) {
+                // A conversation with no Apple side has nobody to tell; the photo is simply its own.
+                chats.setGroupPhoto(chatId, photo?.toUri()?.toString())?.previous?.let(ChatMedia::delete)
+                return@launch
+            }
+            val version = target.groupVersion + 1
+            runCatching { service.session().setGroupPhoto(target.toCore(), photo?.absolutePath, version.toULong()) }
+                .onSuccess {
+                    chats.setGroupPhoto(chatId, photo?.toUri()?.toString())?.previous?.let(ChatMedia::delete)
+                    chats.setGroupVersion(chatId, version)
+                    noteLocally(chatId, if (photo != null) "You changed the group photo" else "You removed the group photo")
+                }
+                .onFailure {
+                    photo?.delete()
+                    Log.w(TAG, "group photo change failed", it)
+                }
         }
     }
 

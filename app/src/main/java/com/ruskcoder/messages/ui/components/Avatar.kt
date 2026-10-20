@@ -146,7 +146,13 @@ fun GroupAvatar(
      * and the default left a dark-grey halo floating on it.
      */
     ringColor: Color = MaterialTheme.colorScheme.background,
+    /** The group's own photo, which stands in for the faces when it has one. */
+    photoUri: String? = null,
 ) {
+    if (photoUri != null) {
+        Avatar(initials = fallbackInitials, color = fallbackColor, size = size, modifier = modifier, photoUri = photoUri)
+        return
+    }
     if (members.size < 2) {
         val only = members.firstOrNull()
         Avatar(
@@ -215,6 +221,7 @@ fun ChatAvatar(
             size = size,
             modifier = modifier,
             ringColor = ringColor,
+            photoUri = chat.groupPhotoUri,
         )
     } else {
         Avatar(

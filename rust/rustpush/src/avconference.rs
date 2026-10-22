@@ -5736,7 +5736,9 @@ impl AVConfig {
                     VcMediaNegotiationBlobV2StreamGroup {
                         stream_group: Some(2),
                         payloads: vec![
-                            VcMediaNegotiationBlobV2StreamGroupPayload { rtp_payload: Some(108), ..Default::default() },
+                            // EVS (108) is left out: the Android client has no EVS codec, and an
+                            // iPhone offered it sends nothing else for as long as the call is
+                            // audio-only, so the whole call came through silent.
                             VcMediaNegotiationBlobV2StreamGroupPayload { rtp_payload: Some(13), ..Default::default() },
                             VcMediaNegotiationBlobV2StreamGroupPayload { rtp_payload: Some(104), ..Default::default() },
                         ],

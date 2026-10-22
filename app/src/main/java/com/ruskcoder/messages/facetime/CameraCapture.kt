@@ -44,18 +44,22 @@ class CameraCapture(private val context: Context) {
         val map = manager.getCameraCharacteristics(id)
             .get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return DEFAULT_SIZE
         val sizes = map.getOutputSizes(MediaCodec::class.java) ?: return DEFAULT_SIZE
-        // HEVC encoders pad the picture to a multiple of 32 and crop it back with the SPS conformance
-        // window, which an iPhone does not apply: 1280x720 arrived as 1280x736 with the last row
-        // smeared over the bottom 16. A size that needs no padding avoids it; 4:3 is the front
-        // camera's native shape, and the far end crops to fill anyway.
-        sizes.filter { it.width % 32 == 0 && it.height % 32 == 0 && it.width <= 1280 && it.width * 3 == it.height * 4 }
-            .maxByOrNull { it.width }
-            ?.let { return it }
+        // 1920x1080, exactly what an iPhone sends. Smaller pictures (1280x720, and 1280x592 cropped
+        // to the iPhone's screen shape) were drawn short of the iPhone's tile, with the edge rows
+        // stretched into bars around them, as if it lays the tile out for a 1080p stream.
         return sizes.firstOrNull { it == DEFAULT_SIZE }
             ?: sizes.filter { it.width * 9 == it.height * 16 && it.width <= DEFAULT_SIZE.width }
                 .maxByOrNull { it.width }
             ?: sizes.minBy { kotlin.math.abs(it.width * it.height - DEFAULT_SIZE.width * DEFAULT_SIZE.height) }
     }
+
+    /**
+     * The size frames are encoded at. The whole camera picture for now: cropping 1280x720 to the
+     * iPhone's screen shape (1280x592) left bars on all four sides instead of two, so the shape
+     * was not what the iPhone wanted. [CropRenderer] still sits between camera and encoder, to
+     * crop again once the iPhone's rule is known.
+     */
+    fun encodeSize(front: Boolean = this.front): Size = captureSize(front)
 
     /**
      * Clockwise degrees the receiver must rotate the sensor image by to show it upright, given how
@@ -191,6 +195,6 @@ class CameraCapture(private val context: Context) {
     companion object {
         private const val TAG = "CameraCapture"
         const val FRAME_RATE = 30
-        val DEFAULT_SIZE = Size(1280, 720)
+        val DEFAULT_SIZE = Size(1920, 1080)
     }
 }

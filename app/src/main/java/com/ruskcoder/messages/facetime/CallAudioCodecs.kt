@@ -200,6 +200,8 @@ private class AacEldDecoder(payload: AudioPayload) : CallAudioDecoder {
     private val codec = MediaCodec.createDecoderByType(AAC_MIME)
     private val info = MediaCodec.BufferInfo()
     private var ptsUs = 0L
+    /** What the decoder actually puts out; the track is mono, so anything wider is downmixed. */
+    private var channels = 1
 
     init {
         val format = MediaFormat.createAudioFormat(AAC_MIME, payload.sampleRate, 1).apply {
@@ -223,6 +225,12 @@ private class AacEldDecoder(payload: AudioPayload) : CallAudioDecoder {
         var pcm: ShortArray? = null
         while (true) {
             val index = codec.dequeueOutputBuffer(info, if (pcm == null) CODEC_TIMEOUT_US else 0)
+            if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                val format = codec.outputFormat
+                channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
+                Log.i("CallAudioCodecs", "AAC-ELD decoder output $format")
+                continue
+            }
             if (index < 0) break
             val out = codec.getOutputBuffer(index)
             if (out != null && info.size > 0) {
@@ -230,12 +238,21 @@ private class AacEldDecoder(payload: AudioPayload) : CallAudioDecoder {
                 out.limit(info.offset + info.size)
                 val samples = ShortArray(info.size / 2)
                 out.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(samples)
-                pcm = pcm?.plus(samples) ?: samples
+                val mono = if (channels == 1) samples else downmix(samples, channels)
+                pcm = pcm?.plus(mono) ?: mono
             }
             codec.releaseOutputBuffer(index, false)
         }
         return pcm
     }
+
+    /** Average interleaved channels down to one. */
+    private fun downmix(samples: ShortArray, channels: Int): ShortArray =
+        ShortArray(samples.size / channels) { frame ->
+            var sum = 0
+            for (c in 0 until channels) sum += samples[frame * channels + c]
+            (sum / channels).toShort()
+        }
 
     override fun release() {
         runCatching { codec.stop() }

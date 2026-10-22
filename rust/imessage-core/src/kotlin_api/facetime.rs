@@ -33,6 +33,9 @@ use crate::api::api;
 const CAMERA_GROUP: u32 = 1;
 const MIC_GROUP: u32 = 2;
 const SCREEN_GROUP: u32 = 3;
+/// System audio (`sysa`): what an iPhone plays while it shares its screen. Its own stream, AAC-ELD
+/// at 48kHz (payload 101, 40ms packets) on a 48kHz clock, as rustpush's `AVConfig` negotiates it.
+const SYSTEM_AUDIO_GROUP: u32 = 4;
 
 /// Payload types as they appear on the wire, which is also how Kotlin names them.
 const PT_EVS: u8 = 108;
@@ -89,7 +92,9 @@ pub trait CallEvents: Send + Sync + std::fmt::Debug {
     /// stops (screen sharing ended, camera turned off) sends no last frame, so this is the only
     /// sign that its picture should go away.
     fn on_remote_video_state(&self, participant: u64, camera: bool, screen: bool);
-    fn on_audio_frame(&self, participant: u64, payload_type: u8, frame: Vec<u8>);
+    /// One codec frame from a remote audio stream: the microphone, or with `screen` the system
+    /// audio that comes with a screen share. The two need their own decoders.
+    fn on_audio_frame(&self, participant: u64, screen: bool, payload_type: u8, frame: Vec<u8>);
     fn on_key_frame_requested(&self, screen: bool);
     fn on_target_bitrate(&self, screen: bool, bits_per_second: u32);
     fn on_ended(&self, reason: Option<String>);
@@ -149,9 +154,15 @@ impl FaceTime {
     /// When a call with exactly these people is already going on without us (a group call we
     /// missed, declined or left), this joins that call instead of starting a second one beside it,
     /// the way an iPhone's FaceTime button in a group offers "Join".
+    ///
+    /// Never for one person: a one-to-one conversation's session outlives the call, with the other
+    /// side still marked active, so "joining" it rang nobody and the call sat there until it was
+    /// hung up — which is why calling someone took several tries.
     pub async fn place_call(&self, handles: Vec<String>, video: bool) -> Result<Arc<FaceTimeCall>> {
-        if let Some(guid) = self.ongoing_with(&handles).await {
-            return self.join_call(guid, video).await;
+        if handles.len() > 1 {
+            if let Some(guid) = self.ongoing_with(&handles).await {
+                return self.join_call(guid, video).await;
+            }
         }
         let my_handle = self
             .client
@@ -313,10 +324,22 @@ impl FaceTime {
             return;
         }
         let (caller, remote, video) = {
-            let state = self.client.state.read().await;
-            let Some(session) = state.sessions.get(guid) else { return };
-            if !matches!(session.mode, Some(FTMode::Incoming)) {
+            let mut state = self.client.state.write().await;
+            let Some(session) = state.sessions.get_mut(guid) else {
+                warn!("FaceTime: ring for unknown call {guid}");
                 return;
+            };
+            // rustpush only marks a session incoming for an `Invitation`, but also rings for an
+            // untyped join into an empty call — the way an iPhone often starts one. Requiring the
+            // mark dropped those calls without a trace. Only a call we placed, or one already
+            // over, is not ours to ring for.
+            match session.mode {
+                None => session.mode = Some(FTMode::Incoming),
+                Some(FTMode::Incoming) => {}
+                Some(_) => {
+                    info!("FaceTime: not ringing for {guid}: we placed it, or it is over");
+                    return;
+                }
             }
             let remote = remote_members(session);
             let caller = remote.first().cloned().unwrap_or_default();
@@ -370,6 +393,8 @@ struct Media {
     video_on: AtomicBool,
     /// Audio frames logged so far in each direction, for the hex dumps below.
     rx_audio_logged: std::sync::atomic::AtomicU32,
+    /// System-audio packets received, to show whether a screen share's sound arrives at all.
+    rx_system_audio: std::sync::atomic::AtomicU32,
     tx_audio_logged: std::sync::atomic::AtomicU32,
     /// Bumped on every participant change, so a delayed "everyone left" check can tell it is stale.
     empty_generation: std::sync::atomic::AtomicU64,
@@ -808,6 +833,16 @@ impl FaceTimeCall {
                     }
                 }
             }
+            if let (4, ChannelFrame::Sample(data)) = (message.stream.stream_index, &message.frame) {
+                if let Some(call) = incoming.upgrade() {
+                    let n = call.media.rx_system_audio.fetch_add(1, Ordering::Relaxed);
+                    if n < 20 || n % 500 == 0 {
+                        info!("FaceTime: rx system audio #{n} from participant {} {:?} ts={} dropped={} len={} {}",
+                            message.stream.participant, message.r#type, message.timestamp, message.prev_dropped,
+                            data.len(), hex(&data[..data.len().min(32)]));
+                    }
+                }
+            }
             if seen.lock().unwrap().insert(key) {
                 let size = match &message.frame {
                     ChannelFrame::Sample(data) => data.len(),
@@ -918,6 +953,8 @@ impl FaceTimeCall {
                 if let Some(events) = self.events() {
                     // 1 is on; 0 is off and 2 is paused (the camera toggled off mid-call).
                     let on = |group: u32| groups.get(&group) == Some(&1);
+                    info!("FaceTime: participant {participant} stream groups {groups:?} (system audio {})",
+                        if on(SYSTEM_AUDIO_GROUP) { "on" } else { "off" });
                     events.on_remote_video_state(participant as u64, on(CAMERA_GROUP), on(SCREEN_GROUP));
                 }
             }
@@ -1050,8 +1087,9 @@ fn deliver(events: &dyn CallEvents, rotations: &Mutex<HashMap<u64, i32>>, messag
                 }
             }
         }
-        // microphone (group and U1). System audio (4) would need its own playback slot.
-        2 | 6 => {
+        // microphone (group and U1), and the system audio that comes with a screen share
+        2 | 6 | 4 => {
+            let screen = message.stream.stream_index == SYSTEM_AUDIO_GROUP;
             let ChannelFrame::Sample(data) = message.frame else { return };
             let payload_type = match message.r#type {
                 ChannelType::Evs => PT_EVS,
@@ -1064,10 +1102,10 @@ fn deliver(events: &dyn CallEvents, rotations: &Mutex<HashMap<u64, i32>>, messag
             match length_prefixed_frames(&data) {
                 Some(frames) => {
                     for frame in frames {
-                        events.on_audio_frame(participant, payload_type, frame.to_vec());
+                        events.on_audio_frame(participant, screen, payload_type, frame.to_vec());
                     }
                 }
-                None => events.on_audio_frame(participant, payload_type, data),
+                None => events.on_audio_frame(participant, screen, payload_type, data),
             }
         }
         _ => {}

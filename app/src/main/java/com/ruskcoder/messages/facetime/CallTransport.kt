@@ -78,6 +78,14 @@ interface CallMediaSink {
 
     fun onAudioFrame(participant: Long, payload: AudioPayload, frame: ByteArray)
 
+    /**
+     * One frame of the system audio a participant shares along with its screen. A separate stream
+     * from its microphone, with its own codec state, so it must not share the microphone's decoder:
+     * play it with `CallAudio.play(participant, payload, frame, AudioStream.SCREEN)`. Ignored unless
+     * the sink overrides this.
+     */
+    fun onScreenAudioFrame(participant: Long, payload: AudioPayload, frame: ByteArray) {}
+
     /** The remote side lost a picture and needs an IDR to recover. */
     fun onKeyFrameRequested(source: VideoSource)
 
@@ -95,6 +103,9 @@ interface FaceTimeBackend {
 enum class CallPhase { RINGING_IN, RINGING_OUT, CONNECTING, CONNECTED, ENDED }
 
 enum class VideoSource { CAMERA, SCREEN }
+
+/** A participant's audio streams: its microphone, and the system audio of a screen share. */
+enum class AudioStream { MIC, SCREEN }
 
 enum class VideoCodec(val mime: String) {
     HEVC("video/hevc"),

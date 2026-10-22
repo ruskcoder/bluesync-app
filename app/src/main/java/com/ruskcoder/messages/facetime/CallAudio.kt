@@ -22,8 +22,9 @@ import java.util.concurrent.ConcurrentHashMap
  *
  * Capture runs on its own thread at the send codec's rate, one codec frame per read, with the
  * platform's echo canceller and noise suppressor attached to the recording session — a phone held
- * on speaker is unusable without them. Each remote participant gets its own decoder and its own
- * [AudioTrack]; the platform mixes the tracks, which is all a group call needs.
+ * on speaker is unusable without them. Each remote audio stream (a participant's microphone, and
+ * the system audio of its screen share) gets its own decoder and its own [AudioTrack]; the platform
+ * mixes the tracks, which is all a group call needs.
  */
 class CallAudio(
     private val context: Context,
@@ -37,7 +38,8 @@ class CallAudio(
     private val effects = ArrayList<android.media.audiofx.AudioEffect>()
 
     private class Playback(val payload: AudioPayload, val decoder: CallAudioDecoder, val track: AudioTrack)
-    private val playbacks = ConcurrentHashMap<Long, Playback>()
+    private data class StreamKey(val participant: Long, val stream: AudioStream)
+    private val playbacks = ConcurrentHashMap<StreamKey, Playback>()
 
     private var savedMode = AudioManager.MODE_NORMAL
 
@@ -119,16 +121,17 @@ class CallAudio(
         effects.clear()
     }
 
-    /** One received packet from [participant]. Called on a protocol thread. */
-    fun play(participant: Long, payload: AudioPayload, packet: ByteArray) {
-        val playback = playbacks[participant]?.takeIf { it.payload == payload }
-            ?: createPlayback(participant, payload) ?: return
+    /** One received packet from one of [participant]'s audio streams. Called on a protocol thread. */
+    fun play(participant: Long, payload: AudioPayload, packet: ByteArray, stream: AudioStream = AudioStream.MIC) {
+        val key = StreamKey(participant, stream)
+        val playback = playbacks[key]?.takeIf { it.payload == payload }
+            ?: createPlayback(key, payload) ?: return
         val pcm = playback.decoder.decode(packet) ?: return
         playback.track.write(pcm, 0, pcm.size, AudioTrack.WRITE_NON_BLOCKING)
     }
 
     fun removeParticipant(participant: Long) {
-        playbacks.remove(participant)?.let(::releasePlayback)
+        AudioStream.entries.forEach { playbacks.remove(StreamKey(participant, it))?.let(::releasePlayback) }
     }
 
     fun setSpeaker(on: Boolean) {
@@ -152,18 +155,20 @@ class CallAudio(
         playbacks.clear()
     }
 
-    private fun createPlayback(participant: Long, payload: AudioPayload): Playback? {
-        playbacks.remove(participant)?.let(::releasePlayback)
+    private fun createPlayback(key: StreamKey, payload: AudioPayload): Playback? {
+        playbacks.remove(key)?.let(::releasePlayback)
         val decoder = CallAudioCodecs.decoder(payload) ?: run {
-            Log.w(TAG, "No decoder for $payload from $participant")
+            Log.w(TAG, "No decoder for $payload from ${key.participant} ${key.stream}")
             return null
         }
+        Log.i(TAG, "Playing ${key.stream} audio from ${key.participant} as $payload")
+        val screen = key.stream == AudioStream.SCREEN
         val minBuffer = AudioTrack.getMinBufferSize(payload.sampleRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val track = AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .setContentType(if (screen) AudioAttributes.CONTENT_TYPE_MUSIC else AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build(),
             )
             .setAudioFormat(
@@ -174,11 +179,12 @@ class CallAudio(
                     .build(),
             )
             .setTransferMode(AudioTrack.MODE_STREAM)
-            .setBufferSizeInBytes(maxOf(minBuffer, payload.samplesPerFrame * 2 * 6))
+            // System audio comes four 10ms frames to a packet, so it needs more room than the mic.
+            .setBufferSizeInBytes(maxOf(minBuffer, payload.samplesPerFrame * 2 * if (screen) 16 else 6))
             .apply { if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY) }
             .build()
         track.play()
-        return Playback(payload, decoder, track).also { playbacks[participant] = it }
+        return Playback(payload, decoder, track).also { playbacks[key] = it }
     }
 
     private fun releasePlayback(playback: Playback) {

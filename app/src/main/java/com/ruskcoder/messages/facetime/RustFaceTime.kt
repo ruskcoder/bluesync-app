@@ -179,9 +179,22 @@ class RustCallTransport(private val call: FaceTimeCall) : CallTransport {
             sink.onRemoteVideoState(participant.toLong(), camera, screen)
         }
 
-        override fun onAudioFrame(participant: ULong, payloadType: UByte, frame: ByteArray) {
-            val payload = AudioPayload.fromRtp(payloadType.toInt()) ?: return
-            sink.onAudioFrame(participant.toLong(), payload, frame)
+        private var screenAudioFrames = 0L
+
+        override fun onAudioFrame(participant: ULong, screen: Boolean, payloadType: UByte, frame: ByteArray) {
+            val payload = AudioPayload.fromRtp(payloadType.toInt())
+            if (screen) {
+                val n = screenAudioFrames++
+                if (n < 5 || n % 1000 == 0L) {
+                    Log.i(TAG, "Screen audio frame #$n from $participant: payload $payloadType ($payload), ${frame.size} bytes")
+                }
+            }
+            payload ?: return
+            if (screen) {
+                sink.onScreenAudioFrame(participant.toLong(), payload, frame)
+            } else {
+                sink.onAudioFrame(participant.toLong(), payload, frame)
+            }
         }
 
         override fun onKeyFrameRequested(screen: Boolean) {

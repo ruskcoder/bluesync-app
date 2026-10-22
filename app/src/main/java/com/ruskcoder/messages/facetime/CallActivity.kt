@@ -16,6 +16,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import android.widget.Toast
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -24,7 +26,17 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ruskcoder.messages.data.model.Settings
 import com.ruskcoder.messages.data.model.ThemeMode
+import androidx.lifecycle.lifecycleScope
+import com.ruskcoder.messages.MainActivity
+import com.ruskcoder.messages.data.db.AppDatabase
+import com.ruskcoder.messages.data.db.toChatRecord
+import com.ruskcoder.messages.imessage.Handles
+import com.ruskcoder.messages.imessage.MessageNotifications
+import com.ruskcoder.messages.ui.theme.LocalSettings
 import com.ruskcoder.messages.ui.theme.MessagesTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * The full-screen call UI: ringing, in-call, and the moment after it ends.
@@ -85,7 +97,9 @@ class CallActivity : ComponentActivity() {
                 }
             }
             // Always dark: the call is white type over video or a frosted, darkened screen.
-            MessagesTheme(settings = Settings(mode = ThemeMode.DARK)) {
+            val dark = Settings(mode = ThemeMode.DARK)
+            MessagesTheme(settings = dark) {
+              CompositionLocalProvider(LocalSettings provides dark) {
                 state?.let { call ->
                     InCallScreen(
                         state = call,
@@ -98,10 +112,12 @@ class CallActivity : ComponentActivity() {
                         onSpeaker = CallManager::setSpeaker,
                         onScreenShare = { on -> if (on) requestScreenShare() else CallManager.stopScreenShare() },
                         onAddPeople = CallManager::addToCall,
+                        onMessage = { openConversation(call.handles) },
                         cameraAllowed = cameraGranted,
                         pip = inPip,
                     )
                 }
+              }
             }
         }
     }
@@ -136,6 +152,39 @@ class CallActivity : ComponentActivity() {
             }
         }
         .build()
+
+    /**
+     * Opens the conversation this call belongs to, with the keyboard up, and floats the call over it.
+     * Looked up the way the call was named: the group with exactly these people, or the one-to-one.
+     */
+    private fun openConversation(handles: List<String>) {
+        lifecycleScope.launch {
+            val chatId = withContext(Dispatchers.IO) {
+                val wanted = handles.map(Handles::key).toSet()
+                val chats = AppDatabase.get(this@CallActivity).chatDao().loadAll().map { it.toChatRecord() }
+                val match = if (wanted.size == 1) {
+                    chats.firstOrNull { !it.group && Handles.key(it.id) in wanted }
+                } else {
+                    chats.firstOrNull { it.group && it.members.map { m -> Handles.key(m.id) }.toSet() == wanted }
+                }
+                match?.id
+            }
+            if (chatId == null) {
+                Toast.makeText(this@CallActivity, "No conversation with them yet", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && pipWanted) {
+                runCatching { enterPictureInPictureMode(pipParams()) }
+            }
+            startActivity(
+                Intent(this@CallActivity, MainActivity::class.java)
+                    .setAction(Intent.ACTION_VIEW)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    .putExtra(MessageNotifications.EXTRA_CHAT_ID, chatId)
+                    .putExtra(MessageNotifications.EXTRA_FOCUS_COMPOSER, true),
+            )
+        }
+    }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)

@@ -300,10 +300,14 @@ object CallManager {
         _state.update { it?.copy(phase = CallPhase.ENDED, endedReason = reason) }
         CallTelecom.markEnded(reason != null)
         CallService.stop(appContext)
-        // Leave the ended state up long enough to read, then clear it.
+        // Leave the ended state up long enough to read, then clear it — this call's, and only if it
+        // is still the one showing. Checking `call == null` instead cleared a call placed in the
+        // meantime, which has no `call` until it finishes setting up: its screen closed and its
+        // notification went with it while it went on ringing out of sight.
+        val ended = _state.value?.id
         scope.launch {
             kotlinx.coroutines.delay(if (reason != null) 2_500 else 800)
-            if (call == null) _state.value = null
+            _state.update { if (it != null && it.id == ended && it.phase == CallPhase.ENDED) null else it }
         }
     }
 
@@ -336,6 +340,7 @@ object CallManager {
 
         var preview: Surface? = null
         private var cameraEncoder: VideoEncoder? = null
+        private var cameraCrop: CropRenderer? = null
         private var screenEncoder: VideoEncoder? = null
         private val remote = HashMap<StreamKey, RemoteStream>()
         private val rotations = java.util.concurrent.ConcurrentHashMap<Long, Int>()
@@ -343,14 +348,13 @@ object CallManager {
 
         fun startCamera() {
             val front = _state.value?.frontCamera ?: true
-            cameraEncoder?.release()
-            cameraEncoder = null
+            releaseCameraEncoder()
             if (_state.value?.phase == CallPhase.RINGING_IN) {
                 // Still ringing: the local preview only. Nothing is encoded until it is answered.
                 preview?.let { camera.start(front, null, it) }
                 return
             }
-            val size = camera.captureSize(front)
+            val size = camera.encodeSize(front)
             val encoder = VideoEncoder(
                 codec = VideoEncoder.preferredCodec(),
                 width = size.width,
@@ -364,11 +368,20 @@ object CallManager {
                 transport.sendVideo(VideoSource.CAMERA, frame)
             }
             cameraEncoder = encoder
-            camera.start(front, encoder.inputSurface, preview)
+            // The camera draws at its own size; the crop takes it to the encoder's taller shape.
+            val crop = CropRenderer(encoder.inputSurface, camera.captureSize(front), size)
+            cameraCrop = crop
+            camera.start(front, crop.inputSurface, preview)
         }
 
         fun stopCamera() {
             camera.stop()
+            releaseCameraEncoder()
+        }
+
+        private fun releaseCameraEncoder() {
+            cameraCrop?.release()
+            cameraCrop = null
             cameraEncoder?.release()
             cameraEncoder = null
         }
@@ -476,7 +489,9 @@ object CallManager {
                 remote.filter { (key, stream) -> key.participant in present && stream.codec != null && !stream.off }
                     .map { (key, stream) -> RemoteVideo(key, stream.width, stream.height, rotationOf(key)) }
             }
-            rotations.keys.retainAll(present)
+            // Rotations are kept for the same reason: the core reports one only when it changes, so
+            // one dropped here (it lands before the IDS join) never comes back, and the camera is
+            // shown sideways and cropped for the rest of the call.
             _state.value?.participants?.map { it.id }?.filter { it !in present }?.forEach(audio::removeParticipant)
             _state.update { s ->
                 s?.copy(
@@ -554,6 +569,10 @@ object CallManager {
 
         override fun onAudioFrame(participant: Long, payload: AudioPayload, frame: ByteArray) {
             audio.play(participant, payload, frame)
+        }
+
+        override fun onScreenAudioFrame(participant: Long, payload: AudioPayload, frame: ByteArray) {
+            audio.play(participant, payload, frame, AudioStream.SCREEN)
         }
 
         override fun onKeyFrameRequested(source: VideoSource) {

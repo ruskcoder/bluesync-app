@@ -48,11 +48,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ManageSearch
-import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.outlined.Call
+import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -783,6 +783,7 @@ fun ChatScreen(
     var showDeleteDialog by remember { mutableStateOf(false) }
     var showForwardSheet by remember { mutableStateOf(false) }
     var headerMenuOpen by remember { mutableStateOf(false) }
+    var faceTimeMenuOpen by remember { mutableStateOf(false) }
     var showAddPeople by remember { mutableStateOf(false) }
     var pickableContacts by remember { mutableStateOf<List<Contact>>(emptyList()) }
     val coroutineScope = rememberCoroutineScope()
@@ -2428,30 +2429,30 @@ fun ChatScreen(
                                 }
                             },
                             actions = {
-                                // One-to-one only, and handed to the phone's own calling app: there
-                                // is no in-app calling, and a group has no one number to ring.
-                                if (!identity.group) {
-                                    IconButton(onClick = {
-                                        // A one-to-one is filed under the other person's handle.
-                                        dial(members.firstOrNull()?.phone?.takeIf { it.isNotBlank() } ?: chatId, identity.name)
-                                    }) { Icon(Icons.Rounded.Call, contentDescription = "Call", tint = headerIconTint) }
+                                // FaceTime, video or audio. A group needs its members known to ring them.
+                                if (!identity.group || !identity.members.isNullOrEmpty()) {
+                                    Box {
+                                        IconButton(onClick = { faceTimeMenuOpen = true }) {
+                                            Icon(Icons.Outlined.Videocam, contentDescription = "FaceTime", tint = headerIconTint)
+                                        }
+                                        AppDropdownMenu(expanded = faceTimeMenuOpen, onDismissRequest = { faceTimeMenuOpen = false }) {
+                                            AppMenuItem(
+                                                text = { Text("FaceTime Video") },
+                                                trailingIcon = { Icon(Icons.Outlined.Videocam, contentDescription = null) },
+                                                onClick = { faceTimeMenuOpen = false; faceTime(true) },
+                                            )
+                                            AppMenuItem(
+                                                text = { Text("FaceTime Audio") },
+                                                trailingIcon = { Icon(Icons.Outlined.Call, contentDescription = null) },
+                                                onClick = { faceTimeMenuOpen = false; faceTime(false) },
+                                            )
+                                        }
+                                    }
                                 }
                                 IconButton(onClick = { headerMenuOpen = true }) {
                                     Icon(Icons.Rounded.MoreVert, contentDescription = "More", tint = headerIconTint)
                                 }
                                 AppDropdownMenu(expanded = headerMenuOpen, onDismissRequest = { headerMenuOpen = false }) {
-                                    if (!identity.group || !identity.members.isNullOrEmpty()) {
-                                        AppMenuItem(
-                                            text = { Text("FaceTime") },
-                                            trailingIcon = { Icon(Icons.Rounded.Videocam, contentDescription = null) },
-                                            onClick = { headerMenuOpen = false; faceTime(true) },
-                                        )
-                                        AppMenuItem(
-                                            text = { Text("FaceTime audio") },
-                                            trailingIcon = { Icon(Icons.Rounded.Call, contentDescription = null) },
-                                            onClick = { headerMenuOpen = false; faceTime(false) },
-                                        )
-                                    }
                                     AppMenuItem(
                                         text = { Text("Search in chat") },
                                         trailingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },

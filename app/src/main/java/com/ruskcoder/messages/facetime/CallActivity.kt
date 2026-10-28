@@ -7,6 +7,7 @@ import android.content.Intent
 import android.app.PictureInPictureParams
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.Rect
 import android.util.Rational
 import android.media.projection.MediaProjectionManager
 import android.os.Build
@@ -24,10 +25,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.ruskcoder.messages.data.model.Settings
 import com.ruskcoder.messages.data.model.ThemeMode
 import androidx.lifecycle.lifecycleScope
 import com.ruskcoder.messages.MainActivity
+import com.ruskcoder.messages.MessagesApp
 import com.ruskcoder.messages.data.db.AppDatabase
 import com.ruskcoder.messages.data.db.toChatRecord
 import com.ruskcoder.messages.imessage.Handles
@@ -89,15 +90,17 @@ class CallActivity : ComponentActivity() {
             val state by CallManager.state.collectAsStateWithLifecycle()
             // Leaving the app while a call is up floats it rather than hiding it.
             val floatable = state?.phase.let { it == CallPhase.RINGING_OUT || it == CallPhase.CONNECTING || it == CallPhase.CONNECTED }
-            LaunchedEffect(floatable) { updatePipParams(floatable) }
+            LaunchedEffect(floatable, CallPip.aspect) { updatePipParams(floatable) }
             LaunchedEffect(state == null) {
                 if (state == null) {
                     CallBackdrop.image = null
-                    finish()
+                    finishFading()
                 }
             }
-            // Always dark: the call is white type over video or a frosted, darkened screen.
-            val dark = Settings(mode = ThemeMode.DARK)
+            // Always dark: the call is white type over video or a frosted, darkened screen. The rest
+            // of the user's settings (haptics among them) still apply.
+            val settings by (application as MessagesApp).container.settingsRepository.settings.collectAsStateWithLifecycle()
+            val dark = settings.copy(mode = ThemeMode.DARK)
             MessagesTheme(settings = dark) {
               CompositionLocalProvider(LocalSettings provides dark) {
                 state?.let { call ->
@@ -120,6 +123,10 @@ class CallActivity : ComponentActivity() {
               }
             }
         }
+        // The hint is cut from the window, so it has to follow the window's shape through rotation.
+        window.decorView.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
+            if (!inPip && (r - l != or - ol || b - t != ob - ot)) updatePipParams(pipWanted)
+        }
     }
 
     override fun onUserLeaveHint() {
@@ -135,6 +142,18 @@ class CallActivity : ComponentActivity() {
         inPip = isInPictureInPictureMode
     }
 
+    /** Closes the call screen by fading it away over whatever is under it, rather than sliding it off. */
+    private fun finishFading() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, android.R.anim.fade_out)
+            finish()
+        } else {
+            finish()
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, android.R.anim.fade_out)
+        }
+    }
+
     private var pipWanted = false
 
     private fun updatePipParams(wanted: Boolean) {
@@ -143,15 +162,38 @@ class CallActivity : ComponentActivity() {
     }
 
     @androidx.annotation.RequiresApi(Build.VERSION_CODES.O)
-    private fun pipParams(): PictureInPictureParams = PictureInPictureParams.Builder()
-        .setAspectRatio(Rational(9, 16))
-        .apply {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                setAutoEnterEnabled(pipWanted)
-                setSeamlessResizeEnabled(false)
+    private fun pipParams(): PictureInPictureParams {
+        // The system refuses anything wider than 2.39:1 either way round.
+        val aspect = (CallPip.aspect ?: (9f / 16f)).coerceIn(0.42f, 2.39f)
+        return PictureInPictureParams.Builder()
+            .setAspectRatio(Rational((aspect * 1000).toInt(), 1000))
+            .apply {
+                sourceRect(aspect)?.let(::setSourceRectHint)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    setAutoEnterEnabled(pipWanted)
+                    setSeamlessResizeEnabled(false)
+                }
             }
+            .build()
+    }
+
+    /**
+     * The part of the window the floating window grows out of: the middle of the full-screen
+     * picture, cut to the floating window's shape, which is what is left of it once it floats. With
+     * it, the system animates the picture down into the corner rather than cross-fading to it.
+     */
+    private fun sourceRect(aspect: Float): Rect? {
+        val w = window.decorView.width
+        val h = window.decorView.height
+        if (w == 0 || h == 0) return null
+        return if (w.toFloat() / h > aspect) {
+            val cut = (h * aspect).toInt()
+            Rect((w - cut) / 2, 0, (w + cut) / 2, h)
+        } else {
+            val cut = (w / aspect).toInt()
+            Rect(0, (h - cut) / 2, w, (h + cut) / 2)
         }
-        .build()
+    }
 
     /**
      * Opens the conversation this call belongs to, with the keyboard up, and floats the call over it.

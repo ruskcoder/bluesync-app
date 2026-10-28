@@ -134,6 +134,20 @@ class CallAudio(
         AudioStream.entries.forEach { playbacks.remove(StreamKey(participant, it))?.let(::releasePlayback) }
     }
 
+    /** Whether a wired or Bluetooth headset is there to carry the call instead of the phone's own speakers. */
+    fun headsetConnected(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return false
+        val headsets = buildSet {
+            add(AudioDeviceInfo.TYPE_WIRED_HEADSET)
+            add(AudioDeviceInfo.TYPE_WIRED_HEADPHONES)
+            add(AudioDeviceInfo.TYPE_BLUETOOTH_SCO)
+            add(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) add(AudioDeviceInfo.TYPE_USB_HEADSET)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) add(AudioDeviceInfo.TYPE_BLE_HEADSET)
+        }
+        return audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { it.type in headsets }
+    }
+
     fun setSpeaker(on: Boolean) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             if (on) {

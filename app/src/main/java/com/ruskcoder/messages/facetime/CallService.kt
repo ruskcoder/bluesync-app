@@ -10,8 +10,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
-import android.media.AudioAttributes
-import android.media.RingtoneManager
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
@@ -147,10 +145,7 @@ class CallService : Service() {
                 .apply { state?.connectedAt?.let { setWhen(System.currentTimeMillis() - (android.os.SystemClock.elapsedRealtime() - it)) } }
                 .setStyle(NotificationCompat.CallStyle.forOngoingCall(caller, hangUp).setIsVideo(state?.cameraOn == true))
         }
-        return builder.build().apply {
-            // Ring until answered, rather than playing the channel sound once.
-            if (incoming) flags = flags or Notification.FLAG_INSISTENT
-        }
+        return builder.build()
     }
 
     private fun avatarFor(state: CallUiState): IconCompat {
@@ -167,7 +162,8 @@ class CallService : Service() {
 
     companion object {
         private const val NOTIFICATION_ID = 0xFA_CE
-        private const val CHANNEL_INCOMING = "facetime_incoming"
+        private const val OLD_CHANNEL_INCOMING = "facetime_incoming"
+        private const val CHANNEL_INCOMING = "facetime_incoming_silent"
         private const val CHANNEL_ONGOING = "facetime_ongoing"
 
         private const val ACTION_SCREEN_SHARE = "com.ruskcoder.messages.facetime.SCREEN_SHARE"
@@ -203,14 +199,14 @@ class CallService : Service() {
         private fun ensureChannels(context: Context) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
             val manager = context.getSystemService(NotificationManager::class.java)
+            // The first incoming channel rang by itself, and a channel's sound can't be changed once made.
+            manager.deleteNotificationChannel(OLD_CHANNEL_INCOMING)
             if (manager.getNotificationChannel(CHANNEL_INCOMING) == null) {
+                // Silent: [Ringer] plays the ringtone and vibration itself, so the channel adds neither.
                 manager.createNotificationChannel(
                     NotificationChannel(CHANNEL_INCOMING, "Incoming FaceTime calls", NotificationManager.IMPORTANCE_HIGH).apply {
-                        setSound(
-                            RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE),
-                            AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE).build(),
-                        )
-                        enableVibration(true)
+                        setSound(null, null)
+                        enableVibration(false)
                     },
                 )
             }

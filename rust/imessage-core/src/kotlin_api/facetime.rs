@@ -405,6 +405,13 @@ struct Media {
     screen_sent: AtomicBool,
     audio_dropped: AtomicBool,
     video_dropped: AtomicBool,
+    /// Set when a sender is (re)built: it sends nothing until a key frame, since a delta frame the
+    /// receiver has no reference for is decoded into garbage, and an iPhone shown one asks for a
+    /// key frame over and over instead of showing the stream.
+    camera_awaiting_key: AtomicBool,
+    screen_awaiting_key: AtomicBool,
+    /// Key frames sent on the screen stream, each logged, to show whether requests are answered.
+    screen_key_frames: std::sync::atomic::AtomicU32,
 }
 
 impl Media {
@@ -612,6 +619,13 @@ impl FaceTimeCall {
             *slot = None;
             return;
         }
+        let awaiting = if screen { &self.media.screen_awaiting_key } else { &self.media.camera_awaiting_key };
+        if awaiting.load(Ordering::Relaxed) {
+            if !is_hevc_irap(&data) {
+                return;
+            }
+            awaiting.store(false, Ordering::Relaxed);
+        }
         sender.camera_source.orientation = rotation_from_degrees(rotation);
         // Parameter sets travel as a decoder configuration, never as frame data: Apple's receiver
         // configures from the description and does not pick them out of the stream. Encoders that
@@ -648,6 +662,10 @@ impl FaceTimeCall {
                 }
                 if is_hevc_irap(&data) && first(if screen { &self.media.screen_irap_logged } else { &self.media.camera_irap_logged }) {
                     info!("FaceTime: first {} key frame sent, NALs {:?}", if screen { "screen" } else { "camera" }, nal_summary(&data));
+                }
+                if screen && is_hevc_irap(&data) {
+                    let n = self.media.screen_key_frames.fetch_add(1, Ordering::Relaxed) + 1;
+                    info!("FaceTime: screen key frame #{n} sent ({} bytes)", data.len());
                 }
             }
             Err(err) => warn!("FaceTime: video send failed: {err}"),
@@ -1034,7 +1052,9 @@ impl FaceTimeCall {
         let sender = av.create_video_sender(group, stream, &extra, width, height).await;
         let slot = if screen { &self.media.screen } else { &self.media.camera };
         *slot.lock().unwrap() = Some((sender, width, height));
-        // A new sender's first frame has to be decodable on its own.
+        // A new sender's first frame has to be decodable on its own: hold back delta frames until the
+        // key frame asked for here comes out of the encoder.
+        if screen { &self.media.screen_awaiting_key } else { &self.media.camera_awaiting_key }.store(true, Ordering::Relaxed);
         if let Some(events) = self.events() {
             events.on_key_frame_requested(screen);
         }

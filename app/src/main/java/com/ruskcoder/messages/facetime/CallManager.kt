@@ -14,6 +14,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -40,7 +42,8 @@ data class CallUiState(
     val muted: Boolean = false,
     val cameraOn: Boolean = false,
     val frontCamera: Boolean = true,
-    val speaker: Boolean = false,
+    /** On the loudspeaker; every call starts there. False is the earpiece, or a headset when one is connected. */
+    val speaker: Boolean = true,
     val screenSharing: Boolean = false,
     val connectedAt: Long? = null,
     val participants: List<CallParticipant> = emptyList(),
@@ -82,7 +85,27 @@ object CallManager {
     private var localPreview: Surface? = null
 
     fun init(context: Context) {
+        if (::appContext.isInitialized) return
         appContext = context.applicationContext
+        // Ringing out sounds like it, from the first moment until the far end picks up or it ends.
+        scope.launch {
+            state.map { it?.phase == CallPhase.RINGING_OUT }.distinctUntilChanged().collect { ringing ->
+                if (ringing) Ringback.start() else Ringback.stop()
+            }
+        }
+        // Ringing in sounds the phone's ringtone until it is answered, declined or given up on.
+        scope.launch {
+            state.map { it?.phase == CallPhase.RINGING_IN }.distinctUntilChanged().collect { ringing ->
+                if (ringing) Ringer.start(appContext) else Ringer.stop()
+            }
+        }
+        // The earpiece is only for a FaceTime Audio call with nobody's camera on: the moment a camera
+        // comes on, or on any FaceTime video call, the sound goes back to the loudspeaker.
+        scope.launch {
+            state.map { it != null && it.phase != CallPhase.RINGING_IN && it.phase != CallPhase.ENDED && !it.speaker && !earpieceAllowed(it) }
+                .distinctUntilChanged()
+                .collect { stuck -> if (stuck && call?.audio?.headsetConnected() == false) setSpeaker(true) }
+        }
     }
 
     // ---- entry points -------------------------------------------------------------------------
@@ -167,7 +190,7 @@ object CallManager {
         // Mute chosen on the ringing screen only reaches the far end once there is a call to send it on.
         if (state.value?.muted == true) active.transport.setMuted(true)
         _state.update { it?.copy(phase = CallPhase.CONNECTING, cameraOn = video) }
-        CallTelecom.markActive()
+        activate()
         if (video) active.startCamera() else active.stopCamera()
     }
 
@@ -237,9 +260,43 @@ object CallManager {
         }
     }
 
+    /** Whether the call may be on the earpiece: a FaceTime Audio call, with nobody's camera on. */
+    private fun earpieceAllowed(s: CallUiState) = !s.videoCall && !s.cameraOn && s.remoteVideo.isEmpty()
+
     fun setSpeaker(on: Boolean) {
-        call?.audio?.setSpeaker(on) ?: return
+        val active = call ?: return
+        val s = state.value ?: return
+        // Off the loudspeaker means the earpiece unless a headset is there to take it.
+        if (!on && !earpieceAllowed(s) && !active.audio.headsetConnected()) return
+        if (!CallTelecom.routeToSpeaker(on)) active.audio.setSpeaker(on)
         _state.update { it?.copy(speaker = on) }
+    }
+
+    /**
+     * How many more times the route asked for is pressed on Telecom. Going active, Telecom puts a
+     * self-managed call on its own default route (the earpiece) without asking, after whatever the
+     * call had already chosen; until a report agrees with the choice, the choice is asked for again.
+     */
+    @Volatile private var routeRetries = 0
+
+    /** Tells Telecom the call is live, then holds it to the route the call chose. */
+    private fun activate() {
+        CallTelecom.markActive()
+        val speaker = (state.value?.speaker ?: return) && call?.audio?.headsetConnected() != true
+        routeRetries = 3
+        CallTelecom.routeToSpeaker(speaker)
+    }
+
+    /** Telecom moved the audio: a headset connected, the user picked a route in the system UI, or its own default. */
+    internal fun onAudioRouteChanged(speaker: Boolean) {
+        val wanted = state.value?.speaker ?: return
+        if (speaker != wanted && routeRetries > 0) {
+            routeRetries--
+            CallTelecom.routeToSpeaker(wanted)
+            return
+        }
+        routeRetries = 0
+        _state.update { it?.copy(speaker = speaker) }
     }
 
     /** Called with the MediaProjection consent result once [CallService] holds the projection type. */
@@ -328,6 +385,11 @@ object CallManager {
         var off: Boolean = false,
         /** When we last asked for a key frame because samples came without a configuration. */
         var configAskedAt: Long = 0,
+        /**
+         * A fresh decoder has no reference picture: delta frames fed to it come out as green smear.
+         * Until a key frame arrives they are dropped, and one is asked for, while the placeholder shows.
+         */
+        var awaitingKey: Boolean = true,
     )
 
     private class ActiveCall(
@@ -430,7 +492,9 @@ object CallManager {
                 transport.requestRemoteKeyFrame(key.participant, key.source)
             }.also { stream.decoder = it }
             decoder.configure(codec, sets, stream.width, stream.height)
-            stream.lastKeyFrame?.let { (data, ptsUs) -> decoder.decode(data, ptsUs, true) }
+            val last = stream.lastKeyFrame
+            if (last != null) decoder.decode(last.first, last.second, true)
+            stream.awaitingKey = last == null
         }
 
         private fun startMedia() {
@@ -438,11 +502,10 @@ object CallManager {
             mediaStarted = true
             Log.i(TAG, "media starting: audio ${transport.sendAudioPayload}, camera ${if (wantVideo) "on" else "off"}")
             audio.enterCallMode()
-            // A video call is held at arm's length, so it starts on the loudspeaker, as FaceTime does.
-            if (_state.value?.videoCall == true) {
-                audio.setSpeaker(true)
-                _state.update { it?.copy(speaker = true) }
-            }
+            // Every call starts on the loudspeaker, unless a headset is carrying the sound.
+            val speaker = !audio.headsetConnected()
+            if (!CallTelecom.routeToSpeaker(speaker)) audio.setSpeaker(speaker)
+            _state.update { it?.copy(speaker = speaker) }
             audio.startCapture(transport.sendAudioPayload)
             if (wantVideo && cameraEncoder == null) startCamera()
         }
@@ -466,7 +529,7 @@ object CallManager {
             when (state) {
                 CallPhase.CONNECTED -> {
                     startMedia()
-                    CallTelecom.markActive()
+                    activate()
                     _state.update { it?.copy(phase = CallPhase.CONNECTED, connectedAt = it.connectedAt ?: SystemClock.elapsedRealtime()) }
                 }
                 CallPhase.ENDED -> finish(null)
@@ -509,7 +572,11 @@ object CallManager {
                     val stream = remote[key] ?: return@synchronized null
                     if (stream.off == !on) return@synchronized null
                     stream.off = !on
-                    if (!on) stream.lastKeyFrame = null
+                    if (!on) {
+                        // What comes after a pause builds on a new key frame, not the old one.
+                        stream.lastKeyFrame = null
+                        stream.awaitingKey = true
+                    }
                     on && stream.codec != null
                 } ?: continue
                 Log.i(TAG, "remote $source of $participant is ${if (on) "on" else "off"}")
@@ -552,7 +619,18 @@ object CallManager {
                     return
                 }
                 val keyFrame = isKeyFrame(data, stream.codec)
-                if (keyFrame) stream.lastKeyFrame = data to ptsUs
+                if (keyFrame) {
+                    stream.lastKeyFrame = data to ptsUs
+                    stream.awaitingKey = false
+                } else if (stream.awaitingKey) {
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - stream.configAskedAt >= CONFIG_RETRY_MS) {
+                        stream.configAskedAt = now
+                        Log.i(TAG, "$source of $participant: holding delta frames until a key frame")
+                        transport.requestRemoteKeyFrame(participant, source)
+                    }
+                    return
+                }
                 (stream.decoder ?: return) to keyFrame
             }
             decoder.decode(data, ptsUs, keyFrame)

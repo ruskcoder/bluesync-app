@@ -3488,7 +3488,16 @@ impl VideoSender {
 
         if nal.is_empty() { return Ok(()) }
 
-        let desc = self.pending_desc.take();
+        let mut desc = self.pending_desc.take();
+
+        // In a group call an iPhone's shared screen carries its parameter sets inline, ahead of the
+        // key frame, rather than as an image description; a receiver that got the description on a
+        // screen stream dropped out of the call the moment the share began.
+        if self.group == 3 && self.to_participant.is_none() {
+            if let Some(DecoderConfiguration::ImageDescription(image)) = &desc {
+                desc = Some(DecoderConfiguration::Raw(image.annex_b(), ChannelType::H265));
+            }
+        }
 
         if let Some(DecoderConfiguration::Raw(raw, _)) = &desc {
             nal.splice(0..0, raw.clone());

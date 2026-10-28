@@ -5,6 +5,10 @@ import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.OutcomeReceiver
+import android.telecom.CallAudioState
+import android.telecom.CallEndpoint
+import android.telecom.CallEndpointException
 import android.telecom.Connection
 import android.telecom.ConnectionRequest
 import android.telecom.ConnectionService
@@ -75,7 +79,7 @@ object CallTelecom {
         runCatching {
             val extras = Bundle().apply {
                 putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, handle(context))
-                putBoolean(TelecomManager.EXTRA_START_CALL_WITH_SPEAKERPHONE, video)
+                putBoolean(TelecomManager.EXTRA_START_CALL_WITH_SPEAKERPHONE, true)
                 if (video) putInt(TelecomManager.EXTRA_START_CALL_WITH_VIDEO_STATE, VideoProfile.STATE_BIDIRECTIONAL)
                 putBundle(TelecomManager.EXTRA_OUTGOING_CALL_EXTRAS, Bundle().apply {
                     putBoolean(EXTRA_VIDEO, video)
@@ -84,6 +88,19 @@ object CallTelecom {
             }
             telecom(context).placeCall(address(handle), extras)
         }.onFailure { Log.w(TAG, "placeCall failed", it) }
+    }
+
+    /**
+     * Puts the call on the loudspeaker, or back on the earpiece (or a headset, when one is connected).
+     * A self-managed call's audio route is Telecom's: one set on the AudioManager directly is replaced
+     * by Telecom's own default the moment the call goes active. False when there is no Telecom call to
+     * ask, and the caller has to route it itself.
+     */
+    fun routeToSpeaker(on: Boolean): Boolean {
+        if (!supported()) return false
+        val call = connection ?: return false
+        call.route(on)
+        return true
     }
 
     fun markActive() {
@@ -121,6 +138,57 @@ class FaceTimeConnection(name: String?, address: Uri?, video: Boolean) : Connect
         address?.let { setAddress(it, android.telecom.TelecomManager.PRESENTATION_ALLOWED) }
         name?.let { setCallerDisplayName(it, android.telecom.TelecomManager.PRESENTATION_ALLOWED) }
         connectionCapabilities = CAPABILITY_MUTE
+    }
+
+    /** Where the call's audio can go, as Telecom last listed it (API 34+). */
+    private var endpoints: List<CallEndpoint> = emptyList()
+
+    fun route(speaker: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val order = if (speaker) {
+                listOf(CallEndpoint.TYPE_SPEAKER)
+            } else {
+                listOf(CallEndpoint.TYPE_BLUETOOTH, CallEndpoint.TYPE_WIRED_HEADSET, CallEndpoint.TYPE_EARPIECE)
+            }
+            val wanted = order.firstNotNullOfOrNull { type -> endpoints.firstOrNull { it.endpointType == type } }
+            if (wanted != null) {
+                requestCallEndpointChange(wanted, Runnable::run, object : OutcomeReceiver<Void, CallEndpointException> {
+                    override fun onResult(result: Void?) = Unit
+                    override fun onError(error: CallEndpointException) {
+                        Log.w("FaceTimeConnection", "Telecom refused ${wanted.endpointName}", error)
+                    }
+                })
+                return
+            }
+        }
+        // Before 34, or before Telecom has listed the endpoints.
+        @Suppress("DEPRECATION")
+        val bluetooth = (callAudioState?.supportedRouteMask ?: 0) and CallAudioState.ROUTE_BLUETOOTH != 0
+        @Suppress("DEPRECATION")
+        setAudioRoute(
+            when {
+                speaker -> CallAudioState.ROUTE_SPEAKER
+                bluetooth -> CallAudioState.ROUTE_BLUETOOTH
+                else -> CallAudioState.ROUTE_WIRED_OR_EARPIECE
+            },
+        )
+    }
+
+    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    override fun onAvailableCallEndpointsChanged(available: List<CallEndpoint>) {
+        endpoints = available
+    }
+
+    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    override fun onCallEndpointChanged(endpoint: CallEndpoint) {
+        CallManager.onAudioRouteChanged(endpoint.endpointType == CallEndpoint.TYPE_SPEAKER)
+    }
+
+    @Deprecated("Replaced by onCallEndpointChanged from API 34")
+    override fun onCallAudioStateChanged(state: CallAudioState) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            CallManager.onAudioRouteChanged(state.route == CallAudioState.ROUTE_SPEAKER)
+        }
     }
 
     // Our own notification is the incoming UI; Telecom only needs to know it exists.

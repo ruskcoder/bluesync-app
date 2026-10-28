@@ -128,13 +128,18 @@ pub struct AnisetteState {
     keychain_identifier: [u8; 16],
     #[serde(serialize_with = "bin_serialize_opt", deserialize_with = "bin_deserialize_opt")]
     adi_pb: Option<Vec<u8>>,
+    /// The server `adi_pb` was provisioned through. A provisioning only works with the ADI that
+    /// made it, so a state from another server (or from before this was recorded) is redone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    server: Option<String>,
 }
 
 impl Default for AnisetteState {
     fn default() -> Self {
         AnisetteState {
             keychain_identifier: rand::thread_rng().gen::<[u8; 16]>(),
-            adi_pb: None
+            adi_pb: None,
+            server: None,
         }
     }
 }
@@ -152,6 +157,7 @@ impl AnisetteState {
     pub fn reset_identifier(&mut self) {
         self.keychain_identifier = rand::thread_rng().gen();
         self.adi_pb = None;
+        self.server = None;
     }
 
     fn md_lu(&self) -> [u8; 32] {
@@ -456,6 +462,7 @@ impl AnisetteClient {
             stage: "session".to_string(),
             message: "the anisette server hung up before provisioning finished".to_string(),
         })?);
+        state.server = Some(self.url.clone());
 
         Ok(())
     }
@@ -489,32 +496,53 @@ async fn provision_retrying(client: &AnisetteClient, state: &mut AnisetteState) 
 
 
 pub struct RemoteAnisetteProviderV3 {
-    client_url: String,
-    client: Option<AnisetteClient>,
+    /// Servers in order of preference; a server that is down hands over to the next one.
+    client_urls: Vec<String>,
     pub state: Option<AnisetteState>,
     configuration_path: PathBuf,
     info: LoginClientInfo
 }
 
 impl RemoteAnisetteProviderV3 {
-    pub fn new(url: String, info: LoginClientInfo, configuration_path: PathBuf) -> RemoteAnisetteProviderV3 {
+    pub fn new(urls: Vec<String>, info: LoginClientInfo, configuration_path: PathBuf) -> RemoteAnisetteProviderV3 {
         RemoteAnisetteProviderV3 {
-            client_url: url,
-            client: None,
+            client_urls: urls,
             state: None,
             configuration_path,
             info
         }
     }
+
+    /// Headers from one server, provisioning through it first if the state isn't its own.
+    async fn headers_from(&mut self, url: &str) -> Result<HashMap<String, String>, AnisetteError> {
+        let client = AnisetteClient::new(url.to_string(), self.info.clone()).await?;
+        let config_path = self.configuration_path.join("state.plist");
+        let state = self.state.as_mut().unwrap();
+
+        if state.server.as_deref() != Some(url) {
+            state.reset_identifier();
+        }
+        if !state.is_provisioned() {
+            provision_retrying(&client, state).await?;
+            plist::to_file_xml(&config_path, state)?;
+        }
+        let data = match client.get_headers(&state).await {
+            Ok(data) => data,
+            Err(err) => {
+                if matches!(err, AnisetteError::AnisetteNotProvisioned) {
+                    state.adi_pb = None;
+                    provision_retrying(&client, state).await?;
+                    plist::to_file_xml(config_path, state)?;
+                    client.get_headers(&state).await?
+                } else { return Err(err) }
+            },
+        };
+        Ok(data.get_headers())
+    }
 }
 
 impl AnisetteProvider for RemoteAnisetteProviderV3 {
     async fn get_anisette_headers(&mut self) -> Result<HashMap<String, String>, AnisetteError> {
-        if self.client.is_none() {
-            self.client = Some(AnisetteClient::new(self.client_url.clone(), self.info.clone()).await?);
-        }
-        let client = self.client.as_ref().unwrap();
-
         fs::create_dir_all(&self.configuration_path)?;
 
         let config_path = self.configuration_path.join("state.plist");
@@ -526,23 +554,28 @@ impl AnisetteProvider for RemoteAnisetteProviderV3 {
             });
         }
 
-        let state = self.state.as_mut().unwrap();
-        if !state.is_provisioned() {
-            provision_retrying(client, state).await?;
-            plist::to_file_xml(&config_path, state)?;
+        // Start from the server this install is already provisioned with, so a working setup
+        // doesn't re-provision every time it's asked for headers.
+        let mut urls = self.client_urls.clone();
+        if let Some(current) = self.state.as_ref().unwrap().server.clone() {
+            if let Some(index) = urls.iter().position(|url| *url == current) {
+                let url = urls.remove(index);
+                urls.insert(0, url);
+            }
         }
-        let data = match client.get_headers(&state).await {
-            Ok(data) => data,
-            Err(err) => {
-                if matches!(err, AnisetteError::AnisetteNotProvisioned) {
-                    state.adi_pb = None;
-                    provision_retrying(client, state).await?;
-                    plist::to_file_xml(config_path, state)?;
-                    client.get_headers(&state).await?
-                } else { return Err(err) }
-            },
-        };
-        Ok(data.get_headers())
+
+        let mut last_err = None;
+        for url in urls {
+            match self.headers_from(&url).await {
+                Ok(headers) => return Ok(headers),
+                Err(err) if err.is_transient() || matches!(err, AnisetteError::AnisetteServerError(_)) => {
+                    warn!("Anisette server {url} failed, trying the next one: {err}");
+                    last_err = Some(err);
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        Err(last_err.unwrap_or(AnisetteError::Misc))
     }
 }
 

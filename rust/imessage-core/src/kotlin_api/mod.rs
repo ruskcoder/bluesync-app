@@ -11,12 +11,14 @@
 //! the app can store and render as-is.
 
 mod backup;
+mod facetime;
 mod hardware;
 mod messaging;
 mod phone;
 mod session;
 
 pub use backup::*;
+pub use facetime::*;
 pub use hardware::*;
 pub use messaging::*;
 pub use session::*;

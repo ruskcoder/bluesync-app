@@ -6,6 +6,8 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.core.CubicBezierEasing
@@ -46,10 +48,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ManageSearch
-import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.outlined.Call
+import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -780,6 +783,7 @@ fun ChatScreen(
     var showDeleteDialog by remember { mutableStateOf(false) }
     var showForwardSheet by remember { mutableStateOf(false) }
     var headerMenuOpen by remember { mutableStateOf(false) }
+    var faceTimeMenuOpen by remember { mutableStateOf(false) }
     var showAddPeople by remember { mutableStateOf(false) }
     var pickableContacts by remember { mutableStateOf<List<Contact>>(emptyList()) }
     val coroutineScope = rememberCoroutineScope()
@@ -803,6 +807,35 @@ fun ChatScreen(
                 }.onFailure { Toast.makeText(context, "No phone app to call with", Toast.LENGTH_SHORT).show() }
             }
         }
+    }
+    // FaceTime asks for the microphone, and the camera for video, before the call screen opens: the
+    // camera starts capturing as soon as an outgoing video call is placed.
+    // A group rings everyone in it (and joins instead, when they are already on a call together).
+    var pendingFaceTime by remember { mutableStateOf<Pair<List<String>, Boolean>?>(null) }
+    // The conversation, copied now, for an audio call's screen to frost the way the app's pages do.
+    val callBackdropView = androidx.compose.ui.platform.LocalView.current
+    val faceTimePermissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        pendingFaceTime?.let { (handles, video) ->
+            com.ruskcoder.messages.facetime.CallManager.placeCall(handles, identity.name, video)
+        }
+        pendingFaceTime = null
+    }
+    val faceTime = { video: Boolean ->
+        val handles = if (identity.group) {
+            identity.members.orEmpty().map { com.ruskcoder.messages.imessage.Handles.normalize(it.id) }
+        } else {
+            listOf(com.ruskcoder.messages.imessage.Handles.normalize(chatId))
+        }
+        pendingFaceTime = handles to video
+        coroutineScope.launch {
+            com.ruskcoder.messages.facetime.CallBackdrop.image =
+                com.ruskcoder.messages.ui.components.ScreenSnapshot.copyOf(callBackdropView)
+        }
+        val wanted = buildList {
+            add(Manifest.permission.RECORD_AUDIO)
+            if (video) add(Manifest.permission.CAMERA)
+        }
+        faceTimePermissions.launch(wanted.toTypedArray())
     }
     val memberActions = remember(context) {
         com.ruskcoder.messages.ui.components.MemberActions(
@@ -2397,13 +2430,25 @@ fun ChatScreen(
                                 }
                             },
                             actions = {
-                                // One-to-one only, and handed to the phone's own calling app: there
-                                // is no in-app calling, and a group has no one number to ring.
-                                if (!identity.group) {
-                                    IconButton(onClick = {
-                                        // A one-to-one is filed under the other person's handle.
-                                        dial(members.firstOrNull()?.phone?.takeIf { it.isNotBlank() } ?: chatId, identity.name)
-                                    }) { Icon(Icons.Rounded.Call, contentDescription = "Call", tint = headerIconTint) }
+                                // FaceTime, video or audio. A group needs its members known to ring them.
+                                if (!identity.group || !identity.members.isNullOrEmpty()) {
+                                    Box {
+                                        IconButton(onClick = { faceTimeMenuOpen = true }) {
+                                            Icon(Icons.Outlined.Videocam, contentDescription = "FaceTime", tint = headerIconTint)
+                                        }
+                                        AppDropdownMenu(expanded = faceTimeMenuOpen, onDismissRequest = { faceTimeMenuOpen = false }) {
+                                            AppMenuItem(
+                                                text = { Text("FaceTime Video") },
+                                                trailingIcon = { Icon(Icons.Outlined.Videocam, contentDescription = null) },
+                                                onClick = { faceTimeMenuOpen = false; faceTime(true) },
+                                            )
+                                            AppMenuItem(
+                                                text = { Text("FaceTime Audio") },
+                                                trailingIcon = { Icon(Icons.Outlined.Call, contentDescription = null) },
+                                                onClick = { faceTimeMenuOpen = false; faceTime(false) },
+                                            )
+                                        }
+                                    }
                                 }
                                 IconButton(onClick = { headerMenuOpen = true }) {
                                     Icon(Icons.Rounded.MoreVert, contentDescription = "More", tint = headerIconTint)

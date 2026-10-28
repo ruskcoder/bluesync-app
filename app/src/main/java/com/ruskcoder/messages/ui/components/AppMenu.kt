@@ -88,8 +88,8 @@ import kotlin.math.roundToInt
  * The exception is the menu on an Apple bubble, which keeps its own card. See [BubbleMenu].
  */
 object AppMenu {
-    /** Tighter than a Material menu's corner, which is what makes the card read as iOS's. */
-    val shape: Shape = RoundedCornerShape(14.dp)
+    /** A generous corner, the soft card iOS 26 puts under a long press. */
+    val shape: Shape = RoundedCornerShape(22.dp)
 
     /** How far a row sits in from the card's edge. */
     val itemInset = 6.dp
@@ -98,7 +98,7 @@ object AppMenu {
      * The card's radius less the inset, which is the one radius that leaves an even gap all the
      * way around a corner. Any other number and the two curves visibly disagree.
      */
-    val itemShape: Shape = RoundedCornerShape(8.dp)
+    val itemShape: Shape = RoundedCornerShape(16.dp)
 
     /**
      * Shorter than Material's 48dp row. These menus are read as a list rather than reached for as
@@ -164,8 +164,8 @@ private val Scrim = Color(0x40000000)
 private val SlideSpec =
     spring<Float>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)
 
-/** The fade, which has no distance to cover and so has no reason to be a spring. */
-private const val FADE_MS = 120
+/** The fade in and out, which has no distance to cover and so has no reason to be a spring. */
+private const val FADE_MS = 150
 
 // ---------------------------------------------------------------------------------------------
 // The host
@@ -739,8 +739,8 @@ private fun AppMenuHighlight(gesture: AppMenuGesture, modifier: Modifier = Modif
         if (arriving) top.snapTo(to) else top.animateTo(to, SlideSpec)
     }
     LaunchedEffect(target != null) {
-        // In at once, with the position; out on a fade.
-        if (target != null) alpha.snapTo(1f) else alpha.animateTo(0f, tween(FADE_MS))
+        // Fades in where the finger lands, and out where it was last.
+        alpha.animateTo(if (target != null) 1f else 0f, tween(FADE_MS))
     }
 
     if (alpha.value <= 0f) return

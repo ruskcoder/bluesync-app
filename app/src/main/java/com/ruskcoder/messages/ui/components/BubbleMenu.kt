@@ -53,8 +53,8 @@ private data class BubbleAction(
     val destructive: Boolean = false,
 )
 
-/** iOS's context menu is a tight rounded card, and every row on it is a full-width band. */
-private val AppleMenuShape = RoundedCornerShape(14.dp)
+/** iOS's context menu is a soft rounded card, and every row on it is a full-width band. */
+private val AppleMenuShape = RoundedCornerShape(22.dp)
 private val AppleMenuWidth = 232.dp
 private val AppleRowHeight = 46.dp
 

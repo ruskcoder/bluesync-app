@@ -838,7 +838,7 @@ fn balloon_layout_strings(layout: &Option<BalloonLayout>) -> LayoutStrings {
 /// token an attachment does. See [`AttachmentInfo::token`].
 fn mmcs_attachment(file: MMCSFile, name: &str) -> Attachment {
     Attachment {
-        a_type: AttachmentType::MMCS(file),
+        a_type: AttachmentType::MMCS(vec![file]),
         part: 0,
         uti_type: "public.data".to_string(),
         mime: "application/octet-stream".to_string(),

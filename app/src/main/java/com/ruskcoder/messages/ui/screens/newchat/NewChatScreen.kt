@@ -31,6 +31,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
@@ -59,6 +61,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -88,7 +91,28 @@ import com.ruskcoder.messages.ui.components.MessageThread
 import com.ruskcoder.messages.ui.theme.LocalSettings
 import com.ruskcoder.messages.util.toComposeColor
 
-private fun firstName(name: String): String = name.substringBefore(' ').filter { it.isLetterOrDigit() || it == '\'' }
+private fun firstName(name: String): String =
+    // A bare address has no first name to take, and filtering it down to letters turned
+    // `alex@icloud.com` into `alexicloudcom`.
+    if (typedAddress(name) != null) name else name.substringBefore(' ').filter { it.isLetterOrDigit() || it == '\'' }
+
+private val EmailPattern = Regex("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$")
+private val PhonePattern = Regex("^\\+?[0-9 ()\\-.]+$")
+
+/**
+ * The search text as an address someone could be messaged at, or null when it is just a name.
+ *
+ * What lets a chat start with somebody who isn't in the address book: an iCloud email or a number
+ * typed straight into the field is a recipient in its own right, not a search that found nothing.
+ */
+private fun typedAddress(text: String): String? {
+    val t = text.trim()
+    return when {
+        EmailPattern.matches(t) -> t
+        PhonePattern.matches(t) && t.count { it.isDigit() } >= 7 -> t
+        else -> null
+    }
+}
 
 /**
  * The green everything that is not iMessage has always been drawn in.
@@ -147,7 +171,26 @@ fun NewChatScreen(
     var replyingTo by remember { mutableStateOf<ReplyPreview?>(null) }
 
     val q = query.trim()
-    val results = remember(contacts, q) { if (q.isEmpty()) contacts else contacts.filter { it.name.contains(q, ignoreCase = true) } }
+    val results = remember(contacts, q) {
+        if (q.isEmpty()) {
+            contacts
+        } else {
+            val asHandle = typedAddress(q)?.let { Handles.key(Handles.normalize(it)) }
+            contacts.filter { contact ->
+                contact.name.contains(q, ignoreCase = true) ||
+                    contact.about?.contains(q, ignoreCase = true) == true ||
+                    (asHandle != null && contact.about?.takeIf { it.isNotBlank() }?.let { Handles.key(Handles.normalize(it)) } == asHandle)
+            }
+        }
+    }
+    // Offered only when no contact already answers to the same address, so a number that is in the
+    // address book is picked as that person rather than as a nameless duplicate of them.
+    val adHocAddress = remember(q, results) {
+        typedAddress(q)?.takeIf { address ->
+            val key = Handles.key(Handles.normalize(address))
+            results.none { contact -> contact.about?.takeIf { it.isNotBlank() }?.let { Handles.key(Handles.normalize(it)) } == key }
+        }
+    }
     val isGroup = selected.size > 1
     // With the search field empty the picking is done, so the recipient's own conversation preview
     // takes over the page. Typing again means more members are being added, which puts the list back.
@@ -200,6 +243,15 @@ fun NewChatScreen(
 
     fun toggle(contact: Contact) {
         selected = if (selected.any { it.id == contact.id }) selected.filterNot { it.id == contact.id } else selected + contact
+        query = ""
+    }
+
+    /** A recipient made from a typed address, standing in for the contact they don't have. */
+    fun addAddress(address: String) {
+        val key = Handles.key(Handles.normalize(address))
+        if (selected.none { it.id == key }) {
+            selected = selected + Contact(id = key, name = address, about = address, color = colorFor(address), initials = initialsFor(address))
+        }
         query = ""
     }
 
@@ -357,10 +409,15 @@ fun NewChatScreen(
                         onValueChange = { query = it },
                         textStyle = androidx.compose.ui.text.TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = 17.sp),
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { adHocAddress?.let(::addAddress) }),
                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                         modifier = Modifier.fillMaxWidth().onKeyEvent { event ->
                             if (event.type == KeyEventType.KeyDown && event.key == Key.Backspace && query.isEmpty() && selected.isNotEmpty()) {
                                 selected = selected.dropLast(1)
+                                true
+                            } else if (event.type == KeyEventType.KeyDown && event.key == Key.Enter && adHocAddress != null) {
+                                addAddress(adHocAddress)
                                 true
                             } else {
                                 false
@@ -417,7 +474,39 @@ fun NewChatScreen(
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                         )
                     }
-                    if (loadingContacts || !permission.granted) {
+                    adHocAddress?.let { address ->
+                        item(key = "adhoc") {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { addAddress(address) }
+                                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                            ) {
+                                Avatar(
+                                    initials = initialsFor(address),
+                                    color = if (settings.materialYou) colorFor(address).toComposeColor() else MaterialTheme.colorScheme.primaryContainer,
+                                    size = 48.dp,
+                                    labelColor = if (settings.materialYou) Color.White else MaterialTheme.colorScheme.onPrimaryContainer,
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Send to $address", style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        "Not in your contacts",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    // With nothing else matching, the row above is the answer, and "no contacts
+                    // found" under it would contradict it.
+                    if (adHocAddress != null && results.isEmpty()) {
+                        Unit
+                    } else if (loadingContacts || !permission.granted) {
                         item { ContactsEmptyState(granted = permission.granted, loading = loadingContacts, query = q, onGrant = permission::request) }
                     } else if (results.isEmpty()) {
                         item { ContactsEmptyState(granted = true, loading = false, query = q, onGrant = permission::request) }

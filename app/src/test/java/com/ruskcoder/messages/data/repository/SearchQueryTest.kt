@@ -8,14 +8,20 @@ class SearchQueryTest {
 
     @Test
     fun `each word becomes a quoted prefix`() {
-        assertEquals("\"din\"* \"tom\"*", SearchQuery.ftsMatch("din tom"))
+        assertEquals("\"din*\" \"tom*\"", SearchQuery.ftsMatch("din tom"))
     }
 
     @Test
     fun `query syntax typed into the box is stripped rather than obeyed`() {
-        assertEquals("\"hello\"* \"world\"*", SearchQuery.ftsMatch("\"hello\" -world*"))
+        assertEquals("\"hello*\" \"world*\"", SearchQuery.ftsMatch("\"hello\" -world*"))
         // Quoted, so an OR someone typed is a word to find rather than an operator.
-        assertEquals("\"cats\"* \"OR\"* \"dogs\"*", SearchQuery.ftsMatch("cats OR dogs"))
+        assertEquals("\"cats*\" \"OR*\" \"dogs*\"", SearchQuery.ftsMatch("cats OR dogs"))
+    }
+
+    @Test
+    fun `punctuation inside a word splits it the way the index does`() {
+        assertEquals("\"don*\" \"t*\"", SearchQuery.ftsMatch("don't"))
+        assertEquals("\"don*\" \"t*\"", SearchQuery.ftsMatch("don’t"))
     }
 
     @Test
@@ -26,7 +32,7 @@ class SearchQueryTest {
 
     @Test
     fun `letters outside ASCII survive`() {
-        assertEquals("\"élan\"*", SearchQuery.ftsMatch("élan"))
+        assertEquals("\"élan*\"", SearchQuery.ftsMatch("élan"))
     }
 
     @Test

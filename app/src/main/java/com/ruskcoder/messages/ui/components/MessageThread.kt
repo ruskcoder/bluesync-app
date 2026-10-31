@@ -506,13 +506,19 @@ class MessageThreadState(val listState: LazyListState) {
      */
     fun holds(messageId: String): Boolean = messageId in displayOrder
 
-    /** Brings one message into view, wherever it is in the conversation. */
+    /**
+     * Brings one message into view, wherever it is in the conversation.
+     *
+     * A jump rather than an animated scroll: a lazy list animates by laying out every row on the
+     * way, so a hit a few hundred messages up was a long crawl through the whole conversation, one
+     * frame at a time, before it arrived.
+     */
     suspend fun scrollToMessage(messageId: String) {
         val index = displayOrder.indexOf(messageId)
         if (index < 0) return
         // Landed a third of the way up the viewport rather than hard against its edge, so the
         // messages around a hit are part of the answer.
-        listState.animateScrollToItem(index, scrollOffset = -listState.layoutInfo.viewportSize.height / 3)
+        listState.scrollToItem(index, scrollOffset = -listState.layoutInfo.viewportSize.height / 3)
     }
 
     /**

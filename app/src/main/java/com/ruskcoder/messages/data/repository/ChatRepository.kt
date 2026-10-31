@@ -6,6 +6,7 @@ import com.ruskcoder.messages.data.datastore.SettingsRepository
 import com.ruskcoder.messages.data.db.ChatDao
 import com.ruskcoder.messages.data.db.ChatEntity
 import com.ruskcoder.messages.data.db.MessageDao
+import com.ruskcoder.messages.data.db.MessageSearchRow
 import com.ruskcoder.messages.data.db.toStoredOverride
 import com.ruskcoder.messages.data.db.MessageEntity
 import com.ruskcoder.messages.data.db.decodeEditHistory
@@ -47,6 +48,7 @@ import com.ruskcoder.messages.util.appJson
 import com.ruskcoder.messages.util.formatClock
 import com.ruskcoder.messages.util.makeId
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -1673,7 +1675,7 @@ class ChatRepository(
         val needle = query.trim()
         if (needle.isEmpty()) return emptyList()
         val match = SearchQuery.ftsMatch(needle)
-        val indexed = match?.let { runCatching { messageDao.searchFts(it, limit) }.getOrNull() }.orEmpty()
+        val indexed = match?.let { ftsOrEmpty { messageDao.searchFts(it, limit) } }.orEmpty()
         val rows = indexed.ifEmpty { messageDao.search(likePattern(needle), limit) }
         return rows.map { MessageHit(it.id, it.chatId, it.body, it.createdAt, it.mine) }
     }
@@ -1683,7 +1685,7 @@ class ChatRepository(
         val needle = query.trim()
         if (needle.isEmpty() || chatId.isBlank()) return emptyList()
         val match = SearchQuery.ftsMatch(needle)
-        val indexed = match?.let { runCatching { messageDao.searchFtsInChat(chatId, it, limit) }.getOrNull() }.orEmpty()
+        val indexed = match?.let { ftsOrEmpty { messageDao.searchFtsInChat(chatId, it, limit) } }.orEmpty()
         val rows = indexed.ifEmpty { messageDao.searchInChat(chatId, likePattern(needle), limit) }
         return rows.map { MessageHit(it.id, it.chatId, it.body, it.createdAt, it.mine) }
     }
@@ -1773,6 +1775,21 @@ class ChatRepository(
 
     /** Sends that failed recently enough to be worth one automatic retry. */
     suspend fun recentFailedSends(since: Long): List<MessageEntity> = messageDao.findRecentFailedSends(since)
+
+    /**
+     * A full-text lookup, empty if the index refuses the expression.
+     *
+     * Only the query's own failure is swallowed. `runCatching` caught the cancellation too, so a
+     * keystroke that cancelled a search in flight went on to run the substring scan anyway.
+     */
+    private suspend fun ftsOrEmpty(lookup: suspend () -> List<MessageSearchRow>): List<MessageSearchRow> =
+        try {
+            lookup()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            emptyList()
+        }
 
     /** Escapes the LIKE wildcards so a literal `%` or `_` in the query stays literal. */
     private fun likePattern(query: String): String =

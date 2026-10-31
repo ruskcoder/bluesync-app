@@ -73,6 +73,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import coil3.compose.AsyncImage
 import com.ruskcoder.messages.data.model.Attachment
 import com.ruskcoder.messages.data.model.Message
@@ -244,12 +247,22 @@ fun SearchScreen(
             ShareHit(message.id, file.name, if (message.mine) "You" else "Them", formatChatTime(message.createdAt))
         }
     }
-    val scopedText: List<ShareHit> = remember(thread, q) {
-        if (q.isEmpty()) emptyList()
-        else thread.asReversed().mapNotNull { message ->
-            val text = (message as? Message.Text)?.text?.takeIf { it.contains(q, ignoreCase = true) }
-                ?: return@mapNotNull null
-            ShareHit(message.id, text, if (message.mine) "You" else scopedChat?.name.orEmpty(), message.time)
+    // Worked out once the typing settles, and off the main thread: done in composition, every
+    // letter typed went through the whole conversation before the field could show it.
+    var scopedText by remember { mutableStateOf<List<ShareHit>>(emptyList()) }
+    val scopedName = scopedChat?.name.orEmpty()
+    LaunchedEffect(thread, q, scopedName) {
+        if (q.isEmpty()) {
+            scopedText = emptyList()
+            return@LaunchedEffect
+        }
+        delay(SearchDebounceMs)
+        scopedText = withContext(Dispatchers.Default) {
+            thread.asReversed().mapNotNull { message ->
+                val text = (message as? Message.Text)?.text?.takeIf { it.contains(q, ignoreCase = true) }
+                    ?: return@mapNotNull null
+                ShareHit(message.id, text, if (message.mine) "You" else scopedName, message.time)
+            }
         }
     }
 
@@ -258,7 +271,13 @@ fun SearchScreen(
     // ---------------------------------------------------------------------------------------
     val storeQuery = q.lowercase().ifEmpty { seedFor(activeFilter) }
     LaunchedEffect(storeQuery, scoped) {
-        messageHits = if (scoped || storeQuery.isEmpty()) emptyList() else chatRepository.searchMessages(storeQuery)
+        if (scoped || storeQuery.isEmpty()) {
+            messageHits = emptyList()
+            return@LaunchedEffect
+        }
+        // Only the query the typing settles on is worth asking; a new letter cancels this wait.
+        delay(SearchDebounceMs)
+        messageHits = chatRepository.searchMessages(storeQuery)
     }
     val searchingEverywhere = !scoped && (q.isNotEmpty() || activeFilter != null)
     val chatMatches = remember(chats, q, activeFilter, searchingEverywhere) {
@@ -834,3 +853,6 @@ private fun hostOf(url: String): String {
     val labels = host.split('.').filter { it.isNotEmpty() }
     return if (labels.size <= 2) host else labels.takeLast(2).joinToString(".")
 }
+
+/** How long the search page waits for the typing to settle before searching. */
+private const val SearchDebounceMs = 300L

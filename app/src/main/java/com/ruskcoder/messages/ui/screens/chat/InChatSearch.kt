@@ -93,7 +93,7 @@ fun rememberInChatSearch(
 }
 
 /** How long find-in-chat waits for the typing to settle before asking the index. */
-private const val SearchDebounceMs = 150L
+private const val SearchDebounceMs = 300L
 
 /** How many frames a jump waits for a freshly loaded message to reach the list's layout. */
 private const val ScrollWaitFrames = 30

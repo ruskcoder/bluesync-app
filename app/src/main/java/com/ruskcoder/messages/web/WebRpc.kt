@@ -469,6 +469,7 @@ internal class WebRpc(
             put("reactionSlots", JsonArray(s.reactionBar.map(::JsonPrimitive)))
             put("wallpaperTint", s.wallpaperTint.name)
             put("wallpaperPattern", s.wallpaperPattern)
+            put("callBubbles", s.callBubbles)
             put("textScale", s.textScale())
             put("appTheme", s.appTheme.storageKey)
             put("appThemeHue", s.appThemeHue)
@@ -531,6 +532,7 @@ internal class WebRpc(
         flag("securityNotifications") { s, v -> s.copy(securityNotifications = v) }
         flag("speechModelWifiOnly") { s, v -> s.copy(speechModelWifiOnly = v) }
         flag("wallpaperPattern") { s, v -> s.copy(wallpaperPattern = v) }
+        flag("callBubbles") { s, v -> s.copy(callBubbles = v) }
         choice("bubbleStyle", BubbleStyle.entries) { s, v -> s.copy(bubbleType = v) }
         choice("wallpaperTint", WallpaperTint.entries) { s, v -> s.copy(wallpaperTint = v) }
         choice("memberView", MemberView.entries) { s, v -> s.copy(memberView = v) }

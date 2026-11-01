@@ -212,6 +212,7 @@ fun MessagesNavGraph(container: AppContainer, navController: NavHostController =
                 onOpenChat = { id -> navController.navigate(Routes.chat(id)) },
                 onOpenSettings = { openDetails(Routes.SETTINGS) },
                 onOpenSearch = { openDetails(Routes.search()) },
+                onOpenCalls = { openDetails(Routes.CALLS) },
                 onNewChat = { openDetails(Routes.NEW_CHAT) },
                 settingsRepository = container.settingsRepository,
                 connection = container.connectionMonitor.health,
@@ -348,6 +349,13 @@ fun MessagesNavGraph(container: AppContainer, navController: NavHostController =
                 onBack = navController::popBackStack,
                 onOpenChat = { id -> navController.navigate(Routes.chat(id)) },
                 onOpenMessage = { id, messageId -> navController.navigate(Routes.chatAtMessage(id, messageId)) },
+            )
+        }
+        composable(Routes.CALLS) {
+            com.ruskcoder.messages.ui.screens.calls.CallsScreen(
+                chatRepository = container.chatRepository,
+                onBack = navController::popBackStack,
+                onOpenChat = { id -> navController.navigate(Routes.chat(id)) },
             )
         }
         composable(Routes.SETTINGS) {

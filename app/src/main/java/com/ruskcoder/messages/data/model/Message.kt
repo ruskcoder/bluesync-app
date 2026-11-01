@@ -80,6 +80,11 @@ sealed class Message {
         val link: LinkPreview? = null,
     ) : Message()
 
+    /**
+     * A FaceTime call, as the line it leaves in the conversation. [mine] is the direction: you
+     * placed it. [title] and [detail] are worded once, when the call ends, so the bubble, the chat
+     * list preview and search all read the same thing.
+     */
     data class Call(
         override val id: String,
         override val mine: Boolean,
@@ -88,6 +93,10 @@ sealed class Message {
         val title: String,
         val detail: String,
         val missed: Boolean = false,
+        /** FaceTime Video rather than FaceTime Audio. */
+        val video: Boolean = true,
+        /** How long it was connected for; zero for one that never was. */
+        val seconds: Long = 0,
     ) : Message()
 
     /**

@@ -12,6 +12,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -163,6 +164,16 @@ fun AppearanceScreen(settingsRepository: SettingsRepository, onBack: () -> Unit)
                 onSelect = { value -> settingsRepository.update { it.copy(replyMode = value) } },
             )
             ReplyStylePreview(settings = settings, modifier = Modifier.padding(bottom = 12.dp))
+        }
+
+        SettingsGroup(title = "Calls") {
+            SettingsToggle(
+                title = "Call bubbles",
+                description = "Show FaceTime calls in the conversation",
+                icon = Icons.Outlined.Call,
+                checked = settings.callBubbles,
+                onCheckedChange = { value -> settingsRepository.update { it.copy(callBubbles = value) } },
+            )
         }
 
         SettingsGroup(title = "Member layout") {

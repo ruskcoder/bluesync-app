@@ -17,9 +17,6 @@ import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.CallMade
-import androidx.compose.material.icons.automirrored.filled.CallReceived
-import androidx.compose.material.icons.automirrored.filled.CallMissed
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -44,6 +41,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ruskcoder.messages.data.model.Attachment
+import com.ruskcoder.messages.data.model.Message
 import com.ruskcoder.messages.data.model.DeliveryStatus
 import com.ruskcoder.messages.data.model.GroupMember
 import com.ruskcoder.messages.ui.components.MemberMenuTarget
@@ -406,9 +404,10 @@ fun WhatsAppBubble(
 
 /** The call-log card WhatsApp drops inline in the thread. */
 @Composable
-fun WhatsAppCallBubble(mine: Boolean, title: String, detail: String, time: String, missed: Boolean = false) {
+fun WhatsAppCallBubble(call: Message.Call, onClick: (() -> Unit)? = null) {
+    val mine = call.mine
     val colors = useWhatsAppBubbleColors(mine)
-    val errorColor = MaterialTheme.colorScheme.error
+    val shape = RoundedCornerShape(topStart = if (!mine) 0.dp else 10.dp, topEnd = if (mine) 0.dp else 10.dp, bottomStart = 10.dp, bottomEnd = 10.dp)
 
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp).padding(bottom = SameSenderGap),
@@ -426,30 +425,15 @@ fun WhatsAppCallBubble(mine: Boolean, title: String, detail: String, time: Strin
                     .align(if (mine) Alignment.TopEnd else Alignment.TopStart)
                     .offset(x = if (mine) TailWidth - 1.dp else -(TailWidth - 1.dp)),
             )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
+            CallBubbleContent(
+                call = call,
+                colors = colors,
                 modifier = Modifier
-                    .background(colors.background, RoundedCornerShape(topStart = if (!mine) 0.dp else 10.dp, topEnd = if (mine) 0.dp else 10.dp, bottomStart = 10.dp, bottomEnd = 10.dp))
+                    .clip(shape)
+                    .bubbleSurface(colors.background, shape)
+                    .callClickable(onClick)
                     .padding(vertical = 10.dp, horizontal = 10.dp),
-            ) {
-                Box(modifier = Modifier.size(40.dp).background(MaterialTheme.colorScheme.surfaceVariant, androidx.compose.foundation.shape.CircleShape), contentAlignment = Alignment.Center) {
-                    Icon(
-                        when {
-                            missed -> Icons.AutoMirrored.Filled.CallMissed
-                            mine -> Icons.AutoMirrored.Filled.CallMade
-                            else -> Icons.AutoMirrored.Filled.CallReceived
-                        },
-                        contentDescription = null,
-                        tint = if (missed) errorColor else colors.text,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-                Column(modifier = Modifier.weight(1f, fill = false).padding(horizontal = 12.dp)) {
-                    Text(title, color = colors.text, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-                    Text(detail, color = colors.meta, fontSize = 14.sp, modifier = Modifier.padding(top = 1.dp))
-                }
-                Text(time, color = colors.meta, fontSize = 11.sp, modifier = Modifier.align(Alignment.Bottom))
-            }
+            )
         }
     }
 }

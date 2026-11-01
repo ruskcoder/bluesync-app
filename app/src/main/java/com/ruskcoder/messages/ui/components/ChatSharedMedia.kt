@@ -13,9 +13,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -43,20 +45,23 @@ import com.ruskcoder.messages.data.model.Message
 /** How many thumbnails the strip shows before it starts counting the rest. */
 private const val MEDIA_TILE_COUNT = 4
 
-/** Every picture and clip in a conversation, newest first, as plain uris. */
-fun sharedMediaOf(thread: List<Message>): List<String> =
+/** One picture or clip in the strip; a clip carries a play badge so it does not pass for a photo. */
+data class SharedMedia(val uri: String, val video: Boolean)
+
+/** Every picture and clip in a conversation, newest first, in one list. */
+fun sharedMediaOf(thread: List<Message>): List<SharedMedia> =
     thread.asReversed()
         .mapNotNull { (it as? Message.AttachmentMessage)?.attachment }
         // Pictures and video only. A file or a contact card is shared media too, but it has no
         // thumbnail to put in a strip, and a grid of grey document icons is not a strip of media.
         .mapNotNull {
             when (it) {
-                is Attachment.Image -> it.uri
-                is Attachment.Video -> it.uri
+                is Attachment.Image -> SharedMedia(it.uri, video = false)
+                is Attachment.Video -> SharedMedia(it.uri, video = true)
                 else -> null
             }
         }
-        .filter { it.isNotBlank() }
+        .filter { it.uri.isNotBlank() }
 
 /**
  * What a conversation holds, as one panel: its pictures across the top, and a way to everything
@@ -69,7 +74,7 @@ fun sharedMediaOf(thread: List<Message>): List<String> =
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ChatSharedMediaSection(
-    media: List<String>,
+    media: List<SharedMedia>,
     onBrowse: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -82,10 +87,10 @@ fun ChatSharedMediaSection(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // "Images", because that is what the strip underneath holds. Everything else this
-            // used to promise — the links, the files — is the row below, which goes somewhere they
-            // are listed rather than naming them here and showing pictures.
-            Text("Images", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            // "Media", because the strip underneath holds pictures and clips together. Everything
+            // else this used to promise — the links, the files — is the row below, which goes
+            // somewhere they are listed rather than naming them here and showing pictures.
+            Text("Media", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("${media.size}", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Chevron()
@@ -110,7 +115,8 @@ fun ChatSharedMediaSection(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
                 modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
             ) {
-                shown.forEachIndexed { index, uri ->
+                shown.forEachIndexed { index, item ->
+                    val uri = item.uri
                     Box(
                         modifier = Modifier
                             .width(150.dp)
@@ -135,6 +141,14 @@ fun ChatSharedMediaSection(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(22.dp),
                             )
+                        }
+                        if (item.video && !loading) {
+                            Box(
+                                modifier = Modifier.size(34.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.45f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp))
+                            }
                         }
                         if (index == shown.lastIndex && hidden > 0) {
                             Box(

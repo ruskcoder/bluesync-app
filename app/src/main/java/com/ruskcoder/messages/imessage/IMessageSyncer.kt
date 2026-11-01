@@ -42,7 +42,9 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlin.collections.buildList
@@ -264,10 +266,13 @@ class IMessageSyncer(
         if (!resumingDownloads.compareAndSet(false, true)) return
         downloadScope.launch {
             try {
+                // A few at a time. A backlog of clips all started at once splits the connection so
+                // many ways that none of them finishes, and the thread stays grey for all of them.
+                val slots = Semaphore(RESUME_PARALLELISM)
                 kotlinx.coroutines.coroutineScope {
                     chats.pendingAttachmentDownloads().forEach { row ->
                         launch {
-                            val fetched = downloads.resume(row) ?: return@launch
+                            val fetched = slots.withPermit { downloads.resume(row) } ?: return@launch
                             if (row.kind == "audio") storeVoiceClip(row.id, fetched)
                             else chats.setAttachmentPayload(row.id, fetched)
                         }
@@ -1360,6 +1365,9 @@ class IMessageSyncer(
 
     private companion object {
         const val TAG = "IMessageSyncer"
+
+        /** How many waiting attachments one [resumePendingDownloads] pass fetches at once. */
+        const val RESUME_PARALLELISM = 3
 
         /**
          * Enough of Apple's Polls bundle id to recognise one.

@@ -35,6 +35,7 @@ import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.rounded.AddComment
 import androidx.compose.material.icons.rounded.AlternateEmail
+import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
@@ -95,6 +96,8 @@ fun ChatListScreen(
     onOpenChat: (String) -> Unit,
     onOpenSettings: () -> Unit,
     onOpenSearch: () -> Unit,
+    /** Opens the log of every FaceTime call. */
+    onOpenCalls: () -> Unit,
     onNewChat: () -> Unit,
     /** Records the one dismissal the background-delivery banner takes for an answer. */
     settingsRepository: SettingsRepository,
@@ -184,6 +187,9 @@ fun ChatListScreen(
                         // Search is a button rather than the full-width box it used to be: the box
                         // cost a whole row of the list to say something an icon says, and pushed the
                         // first conversation below the fold on a short screen.
+                        IconButton(onClick = onOpenCalls) {
+                            Icon(Icons.Outlined.Call, contentDescription = "Calls")
+                        }
                         IconButton(onClick = onOpenSearch) {
                             Icon(Icons.Rounded.Search, contentDescription = "Search")
                         }

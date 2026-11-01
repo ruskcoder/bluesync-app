@@ -49,6 +49,10 @@ data class CallUiState(
     val participants: List<CallParticipant> = emptyList(),
     val remoteVideo: List<RemoteVideo> = emptyList(),
     val endedReason: String? = null,
+    /** Rang in rather than placed from here — what the call log's arrow says. */
+    val incoming: Boolean = false,
+    /** You ended it, by declining or hanging up, rather than the far end or the network. */
+    val endedByMe: Boolean = false,
 )
 
 /**
@@ -132,6 +136,7 @@ object CallManager {
             videoCall = video,
             // A video call rings with the camera previewing, so you see yourself before answering.
             cameraOn = video,
+            incoming = true,
         )
         transport.setSink(active)
         CallTelecom.reportIncoming(appContext, identity.name, transport.remoteHandles.firstOrNull(), video)
@@ -196,6 +201,7 @@ object CallManager {
 
     fun decline() {
         call?.transport?.decline()
+        _state.update { it?.copy(endedByMe = true) }
         finish(null)
     }
 
@@ -229,6 +235,7 @@ object CallManager {
 
     fun hangUp() {
         call?.transport?.hangUp()
+        _state.update { it?.copy(endedByMe = true) }
         finish(null)
     }
 
@@ -348,6 +355,7 @@ object CallManager {
 
     private fun finish(reason: String?) {
         CameraDump.reset()
+        _state.value?.let { recordInChat(it, reason) }
         val active = call
         call = null
         active?.release()
@@ -365,6 +373,61 @@ object CallManager {
         scope.launch {
             kotlinx.coroutines.delay(if (reason != null) 2_500 else 800)
             _state.update { if (it != null && it.id == ended && it.phase == CallPhase.ENDED) null else it }
+        }
+    }
+
+    /** The call [CallUiState.id] last filed, so a call that ends twice — we hang up, the far end confirms — is logged once. */
+    @Volatile private var recordedId: Long? = null
+
+    /**
+     * Leave the call in its conversation, worded the way a phone's recents word it.
+     *
+     * A call that never got as far as ringing anyone (FaceTime unavailable, the lookup failed) is
+     * not a call anybody would expect to find there, and is left out.
+     */
+    private fun recordInChat(s: CallUiState, reason: String?) {
+        if (s.phase == CallPhase.ENDED || recordedId == s.id) return
+        recordedId = s.id
+        val connectedAt = s.connectedAt
+        if (connectedAt == null && reason != null) return
+        val kind = if (s.videoCall) "FaceTime Video" else "FaceTime Audio"
+        val seconds = connectedAt?.let { (SystemClock.elapsedRealtime() - it) / 1000 } ?: 0
+        val missed = s.incoming && connectedAt == null && !s.endedByMe
+        val title = if (missed) "Missed $kind" else kind
+        val detail = when {
+            connectedAt != null -> callLength(seconds)
+            missed -> "Tap to call back"
+            s.incoming -> "Declined"
+            s.endedByMe -> "Cancelled"
+            else -> "No answer"
+        }
+        val container = (appContext as com.ruskcoder.messages.MessagesApp).container
+        val at = System.currentTimeMillis()
+        scope.launch {
+            runCatching {
+                container.chatRepository.recordCall(
+                    handles = s.handles,
+                    name = s.displayName,
+                    mine = !s.incoming,
+                    video = s.videoCall,
+                    seconds = seconds,
+                    title = title,
+                    detail = detail,
+                    missed = missed,
+                    at = at,
+                )
+            }.onFailure { Log.w(TAG, "Couldn't file the call in its conversation", it) }
+        }
+    }
+
+    /** "7 secs", "1 min", "12 mins", "1 hr 5 mins" — the length a call bubble gives. */
+    private fun callLength(seconds: Long): String = when {
+        seconds < 60 -> if (seconds == 1L) "1 sec" else "$seconds secs"
+        seconds < 3600 -> (seconds / 60).let { if (it == 1L) "1 min" else "$it mins" }
+        else -> {
+            val hours = seconds / 3600
+            val minutes = (seconds % 3600) / 60
+            "$hours hr" + if (minutes > 0) " $minutes ${if (minutes == 1L) "min" else "mins"}" else ""
         }
     }
 

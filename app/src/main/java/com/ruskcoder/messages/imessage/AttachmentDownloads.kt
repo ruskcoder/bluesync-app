@@ -9,6 +9,7 @@ import com.ruskcoder.messages.data.model.Attachment
 import com.ruskcoder.messages.data.db.MessageEntity
 import com.ruskcoder.messages.util.appJson
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import uniffi.imessage_core.AttachmentInfo
@@ -30,6 +31,16 @@ class AttachmentDownloads(
     private val context: Context,
     private val service: IMessageService,
 ) {
+    /**
+     * Rows whose bytes are being fetched right now.
+     *
+     * A message's own fetch and a [resume] pass both see the row as waiting — its token stays on it
+     * until the download succeeds — and opening a conversation starts a pass. Without this the same
+     * video was pulled twice at once, each transfer slowing the other, and the pass could pick up
+     * the half-written file the first was still filling as though it were done.
+     */
+    private val inFlight: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
     /** Whether a photo or video is saved to the phone once it has downloaded — see [Settings.autoSaveMedia]. */
     var autoSaveMedia: () -> Boolean = { false }
 
@@ -57,9 +68,10 @@ class AttachmentDownloads(
         val target = File(root, "$messageId-$safeName").canonicalFile
         require(target.parentFile == root) { "Attachment path escaped its storage directory" }
         if (target.exists() && target.length() > 0) return describe(info, target, caption)
+        if (!inFlight.add(messageId)) return null
 
         return try {
-            downloadAttachment(service.session(), info.token, target.absolutePath)
+            download(info.token, target)
             describe(info, target, caption).also { saved ->
                 // Only on the download itself: a file already here was saved, or not, when it came.
                 if (autoSaveMedia() && (saved is Attachment.Image || saved is Attachment.Video)) {
@@ -71,6 +83,8 @@ class AttachmentDownloads(
         } catch (e: Exception) {
             Log.w(TAG, "could not download ${info.name}", e)
             null
+        } finally {
+            inFlight.remove(messageId)
         }
     }
 
@@ -130,10 +144,19 @@ class AttachmentDownloads(
         val root = directory().canonicalFile
         val target = File(root, "${row.id}-${safeName(name)}").canonicalFile
         require(target.parentFile == root) { "Attachment path escaped its storage directory" }
+        // Already being fetched as it landed. A second transfer of the same bytes would only halve
+        // the bandwidth of the first; if that one fails, the next pass picks the row up.
+        if (!inFlight.add(row.id)) return null
         return try {
-            if (!target.exists() || target.length() == 0L) {
-                downloadAttachment(service.session(), token, target.absolutePath)
+            // A file left by a build that wrote downloads in place may be the front half of one that
+            // was cut off. A picture or a clip can say whether it is whole; a document cannot, and
+            // is trusted as before.
+            val whole = target.exists() && target.length() > 0 && when (stored) {
+                is Attachment.Image -> stored.sticker || imageShape(target) != null
+                is Attachment.Video -> videoShape(target) != null
+                else -> true
             }
+            if (!whole) download(token, target)
             val uri = target.toUri().toString()
             when (stored) {
                 is Attachment.Image -> {
@@ -159,6 +182,27 @@ class AttachmentDownloads(
         } catch (e: Exception) {
             Log.w(TAG, "could not resume $name", e)
             null
+        } finally {
+            inFlight.remove(row.id)
+        }
+    }
+
+    /**
+     * Pull [token]'s bytes into [target], which exists afterwards only if they all arrived.
+     *
+     * The transfer writes to a file beside it and is renamed into place at the end. Written in
+     * place, a fetch cut off by a dropped connection or a killed process left the front half of
+     * the file under its final name, and everything after that took a file that is there for one
+     * that is finished: a clip that could never play, kept for good.
+     */
+    private suspend fun download(token: String, target: File) {
+        val partial = File(target.parentFile, "${target.name}.part")
+        try {
+            downloadAttachment(service.session(), token, partial.absolutePath)
+            if (partial.length() == 0L) throw IllegalStateException("download came back empty")
+            if (!partial.renameTo(target)) throw IllegalStateException("could not move download into place")
+        } finally {
+            partial.delete()
         }
     }
 

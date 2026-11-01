@@ -5,6 +5,8 @@ object Routes {
     const val CHAT_LIST = "chatList"
     const val NEW_CHAT = "newChat"
     const val SEARCH = "search?chatId={chatId}"
+    /** Every FaceTime call, newest first — opened from the chat list's bar. */
+    const val CALLS = "calls"
     const val SETTINGS = "settings"
     /** iMessage sign-in, reachable from Account after skipping it on first run. */
     const val SETUP = "setup"

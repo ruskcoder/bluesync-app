@@ -98,7 +98,7 @@ import com.ruskcoder.messages.ui.components.bubbles.AudioClip
 import com.ruskcoder.messages.ui.components.bubbles.BubbleColors
 import com.ruskcoder.messages.ui.components.bubbles.GoogleBubble
 import com.ruskcoder.messages.ui.components.bubbles.WhatsAppBubble
-import com.ruskcoder.messages.ui.components.bubbles.WhatsAppCallBubble
+import com.ruskcoder.messages.ui.components.bubbles.CallBubble
 import com.ruskcoder.messages.ui.components.bubbles.useAppleBubbleColors
 import com.ruskcoder.messages.ui.components.bubbles.useGoogleBubbleColors
 import com.ruskcoder.messages.ui.components.bubbles.useWhatsAppBubbleColors
@@ -367,7 +367,7 @@ fun MessageBubble(
         return
     }
     if (message is Message.Call) {
-        WhatsAppCallBubble(mine = message.mine, title = message.title, detail = message.detail, time = message.time, missed = message.missed)
+        CallBubble(message)
         return
     }
     // Whether this row was already a tombstone the first time it was drawn. An unsend that happens

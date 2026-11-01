@@ -508,7 +508,12 @@ fun ChatScreen(
     // list is already on screen on the very first composition rather than arriving a frame or two
     // into the transition. See [ChatRepository.threadFlow].
     val thread = remember(chatId) { chatRepository.threadFlow(chatId) }
-    val messages by thread.collectAsStateWithLifecycle()
+    val stored by thread.collectAsStateWithLifecycle()
+    // Call cards come out here, before anything counts or groups the thread, so the runs, the
+    // unread marker and the selection all see the same list the screen draws.
+    val messages = remember(stored, settings.callBubbles) {
+        if (settings.callBubbles) stored else stored.filterNot { it is Message.Call }
+    }
 
     /**
      * Whether this conversation's messages have actually been looked for yet.
@@ -2539,6 +2544,7 @@ fun ChatScreen(
                             com.ruskcoder.messages.ui.components.LocalMemberActions provides memberActions,
                             LocalStickerTargets provides stickerTargets,
                             com.ruskcoder.messages.ui.components.LocalStickerDrag provides stickerDrag,
+                            com.ruskcoder.messages.ui.components.bubbles.LocalCallBack provides faceTime,
                         ) {
                         MessageThread(
                             messages = messages,

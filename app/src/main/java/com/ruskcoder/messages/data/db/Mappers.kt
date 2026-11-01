@@ -176,7 +176,20 @@ fun MessageEntity.toStoredMessage(): StoredMessage {
     val receiptMap = decodeReceipts(receipts)
 
     val message: Message = when (kind) {
-        "call" -> Message.Call(id = id, mine = mine, time = time, createdAt = createdAt, title = body, detail = detail ?: "", missed = missed == true)
+        "call" -> {
+            val info = decodeCallInfo(payload)
+            Message.Call(
+                id = id,
+                mine = mine,
+                time = time,
+                createdAt = createdAt,
+                title = body,
+                detail = detail ?: "",
+                missed = missed == true,
+                video = info.video,
+                seconds = info.seconds,
+            )
+        }
         "deleted" -> Message.Deleted(
             id = id,
             mine = mine,
@@ -244,6 +257,17 @@ fun MessageEntity.toStoredMessage(): StoredMessage {
     }
     return StoredMessage(message, createdAt)
 }
+
+/**
+ * What a call row keeps in `payload`: the parts of a call its title and detail don't carry in a
+ * form anything can act on — which kind to ring back with, and how long it lasted.
+ */
+@kotlinx.serialization.Serializable
+data class CallInfo(val video: Boolean = true, val seconds: Long = 0)
+
+/** Tolerant like [decodeLinkPreview]: a call row from before this was stored reads as a video call. */
+fun decodeCallInfo(json: String?): CallInfo =
+    json?.let { runCatching { appJson.decodeFromString(CallInfo.serializer(), it) }.getOrNull() } ?: CallInfo()
 
 /** Tolerant of unreadable JSON: a broken card must not make the words above it unreadable. */
 fun decodeLinkPreview(json: String?): LinkPreview? =
@@ -319,7 +343,11 @@ fun Message.toEntity(chatId: String, createdAt: Long): MessageEntity {
         audioDuration = (this as? Message.Audio)?.duration,
         audioWaveform = (this as? Message.Audio)?.waveform?.let { appJson.encodeToString(ListSerializer(Float.serializer()), it) },
         transcript = (this as? Message.Audio)?.transcript,
-        payload = (this as? Message.AttachmentMessage)?.attachment?.let { appJson.encodeToString(Attachment.serializer(), it) },
+        payload = when (this) {
+            is Message.AttachmentMessage -> appJson.encodeToString(Attachment.serializer(), attachment)
+            is Message.Call -> appJson.encodeToString(CallInfo.serializer(), CallInfo(video, seconds))
+            else -> null
+        },
         // Never written here. The display model carries only glyphs, so encoding it back would
         // throw away the sender each tapback belongs to; reactions are written by their own DAO
         // calls, and a message being inserted has none yet.

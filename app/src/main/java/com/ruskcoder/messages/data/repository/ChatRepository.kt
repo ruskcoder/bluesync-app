@@ -121,6 +121,12 @@ data class IMessageMessageTarget(val guid: String, val part: Long, val textLengt
 /** What a write to one of a conversation's stored pictures replaced, for the caller to delete. */
 data class SharedFileChange(val previous: String?)
 
+/** One row of the Calls screen: a call, and the conversation it is filed under. */
+data class CallEntry(val chatId: String, val call: Message.Call)
+
+/** How far back the Calls screen reaches. A phone's own recents keep about this many. */
+private const val CALL_LOG_LIMIT = 500
+
 /**
  * The app's core conversation store, backed by Room. This is the Kotlin analogue of the RN app's
  * `context/chats.tsx`, with one structural simplification it didn't have available: Room's
@@ -274,6 +280,16 @@ class ChatRepository(
                 .map { rows -> rows.map { it.toStoredMessage().message } }
                 .flowOn(Dispatchers.Default)
         }
+
+    /** Every call, newest first, each with the conversation it is filed under — the Calls screen. */
+    fun callsFlow(limit: Int = CALL_LOG_LIMIT): Flow<List<CallEntry>> =
+        messageDao.observeCalls(limit)
+            .map { rows ->
+                rows.mapNotNull { row ->
+                    (row.toStoredMessage().message as? Message.Call)?.let { CallEntry(row.chatId, it) }
+                }
+            }
+            .flowOn(Dispatchers.Default)
 
     /**
      * Whether this conversation's messages are already in hand.
@@ -967,6 +983,59 @@ class ChatRepository(
                     .copy(wireGuid = wireGuid),
             )
             chatDao.bumpAfterMessage(chatId, text, at, unreadDelta = 0)
+        }
+    }
+
+    /**
+     * File a finished FaceTime call in the conversation it was with.
+     *
+     * Matched the way the call screen names a call: the group whose members are exactly these
+     * people, or the one-to-one under the single handle. A call from someone with no conversation
+     * yet starts one, so it still has somewhere to be in the thread and on the Calls screen; a group
+     * call nobody has a conversation for has nowhere sensible to go, and is not kept.
+     *
+     * Marks the conversation unread only for a missed call — the one kind that is asking you to do
+     * something about it.
+     */
+    suspend fun recordCall(
+        handles: List<String>,
+        name: String,
+        mine: Boolean,
+        video: Boolean,
+        seconds: Long,
+        title: String,
+        detail: String,
+        missed: Boolean,
+        at: Long,
+    ) {
+        val wanted = handles.map(Handles::key).toSet()
+        if (wanted.isEmpty()) return
+        writeMutex.withLock {
+            val chats = chatDao.loadAll().map { it.toChatRecord() }
+            val chatId = if (wanted.size == 1) {
+                chats.firstOrNull { !it.group && Handles.key(it.id) in wanted }?.id
+                    ?: wanted.first().also { id ->
+                        val label = name.ifBlank { Handles.display(id) }
+                        upsertIdentity(ChatIdentity(id = id, name = label, color = colorFor(label), initials = initialsFor(label), group = false))
+                    }
+            } else {
+                chats.firstOrNull { it.group && it.members.map { m -> Handles.key(m.id) }.toSet() == wanted }?.id
+                    ?: return@withLock
+            }
+            messageDao.insert(
+                Message.Call(
+                    id = makeId("call"),
+                    mine = mine,
+                    time = formatClock(at),
+                    createdAt = at,
+                    title = title,
+                    detail = detail,
+                    missed = missed,
+                    video = video,
+                    seconds = seconds,
+                ).toEntity(chatId, at),
+            )
+            chatDao.bumpAfterMessage(chatId, title, at, unreadDelta = if (missed) 1 else 0)
         }
     }
 

@@ -205,6 +205,11 @@ data class Settings(
     val messageTextScale: Float = 1f,
     /** Draws the doodle pattern over the chat backdrop. */
     val wallpaperPattern: Boolean = true,
+    /**
+     * Leaves a card in the conversation for every FaceTime call. Off hides them from the thread
+     * only — the calls are still kept, and still listed on the Calls screen.
+     */
+    val callBubbles: Boolean = true,
     val wallpaperTint: WallpaperTint = WallpaperTint.SLATE,
     /**
      * The app's own colour: the accent everywhere, and the scheme of every conversation that has

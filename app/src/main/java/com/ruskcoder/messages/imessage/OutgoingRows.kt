@@ -91,10 +91,11 @@ internal class OutgoingRows(private val chats: ChatRepository) {
         runs: List<TextRun> = emptyList(),
         /** And what it should do when it lands, at this end as much as the other. */
         effect: MessageEffect? = null,
+        /** The row's id — given by the caller where the message is already on screen under it. */
+        localId: String = makeId(),
     ): Message? {
         val identity = chats.identityOf(target.chatId) ?: return null
         val createdAt = System.currentTimeMillis()
-        val localId = makeId()
         chats.recordPendingOutgoing(
             identity = identity,
             entity = MessageEntity(

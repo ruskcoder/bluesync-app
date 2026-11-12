@@ -1,7 +1,8 @@
 package com.ruskcoder.messages.ui.components
 
+import android.os.SystemClock
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.Orientation
@@ -46,7 +47,6 @@ import com.ruskcoder.messages.data.model.BubbleStyle
 import com.ruskcoder.messages.data.model.GroupMember
 import com.ruskcoder.messages.data.model.Message
 import kotlinx.coroutines.launch
-import kotlin.math.pow
 
 /**
  * A message lifted into the focused-reply overlay, and where it came from.
@@ -97,6 +97,14 @@ data class FocusedEntry(
      */
     val forcedTail: Boolean = false,
     val forcedAvatar: Boolean = false,
+    /**
+     * What the stack knows this bubble by, which outlives [message] being swapped.
+     *
+     * A reply typed into the stack joins it on the frame it is sent, before the store has handed
+     * back the row it wrote, and is then given that row in its place. Keyed on the message, the swap
+     * would be a different bubble: born again, measured again, and grown in a second time.
+     */
+    val key: String = message.id,
 )
 
 /**
@@ -122,33 +130,63 @@ private val EntryGap = 6.dp
  * Public because the conversation behind the lift goes out of focus on exactly this clock, and it
  * is blurred by the screen rather than by this overlay — see the note on the scrim below. Two
  * copies of these numbers would be two things that had to be kept in step by hand.
+ *
+ * Deliberately longer than the keyboard. The keys take about a third of a second to come up, and a
+ * lift timed to them arrived with them and stopped dead; on its own clock the bubble is still easing
+ * into place after the keys have landed, which is what makes the arrival read as soft.
  */
-const val FOCUS_OPEN_MS = 620
-const val FOCUS_CLOSE_MS = 420
+const val FOCUS_OPEN_MS = 760
+const val FOCUS_CLOSE_MS = 600
 
 private const val OPEN_MS = FOCUS_OPEN_MS
 private const val CLOSE_MS = FOCUS_CLOSE_MS
 
-/** How long the stack takes to re-settle when a reply joins it and pushes the quote up. */
-private const val RESTACK_MS = 380
+/**
+ * The sideways half of a lift out of a reply swipe — the distance the swipe had dragged the bubble,
+ * given back.
+ *
+ * Longer than the vertical leg, and on a softer curve: the bubble is in its row of the stack before
+ * it has finished sliding back across, so the last thing still moving is the drift into line. Run
+ * the other way round — sideways first, then the drop — the swipe snapped back almost at once and
+ * the bubble then fell straight down, which read as two movements.
+ */
+private const val SWIPE_RETURN_MS = 960
 
 /**
- * Off the mark quickly and a very long, soft landing — the bubble is most of the way there within
- * the first third of the animation and spends the rest of it slowing down. The near-1 second
- * control point is what flattens the tail: by the last quarter the bubble is barely moving, so the
- * stack reads as settling into place rather than arriving at it.
+ * How long the stack takes to glide to a new resting line: off the send bar into the middle of the
+ * screen when the keyboard goes, and back down onto the bar when it comes up.
+ *
+ * On the stack's own clock rather than the keyboard's frames. Tied to the keys it moved at their
+ * speed and on their curve, which is a short one, and it finished when they did; on this one it
+ * keeps easing after the keys have gone.
  */
-private val OpenEasing = CubicBezierEasing(0.1f, 0.94f, 0.06f, 1f)
-private val CloseEasing = CubicBezierEasing(0.05f, 0.75f, 0.15f, 1f)
+private const val SETTLE_MS = 760
 
 /**
- * The two axes are driven off the same progress at different rates, which is what bends the flight
- * into a curve instead of running it along a straight line: sideways resolves early (an exponent
- * below one), the drop builds late (one above it). Traced out, the bubble leaves along the swipe
- * and then dives for the send bar — the downward exponential the path is meant to read as.
+ * A strong ease-out with a long tail: off the mark at speed, most of the way there inside the first
+ * quarter, and the rest of the time spent slowing down. Gentler at the start than the curve it
+ * replaced, which covered four-fifths of the distance in the first tenth and then crawled — the
+ * bubble arrived before the keyboard did and the long tail that followed was too slow to see.
  */
-private const val HORIZONTAL_BIAS = 0.42f
-private const val VERTICAL_BIAS = 1.75f
+private val LiftEasing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f)
+
+/** The sideways drift: a softer ease-out, so it is still visibly settling once the lift has landed. */
+private val SwipeEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+
+/** The trip home, on the lift's own curve so out and back are the same kind of movement. */
+private val CloseEasing = LiftEasing
+
+/** The stack gliding to a new resting line — see [SETTLE_MS]. */
+private val SettleSpec = tween<Float>(SETTLE_MS, easing = LiftEasing)
+
+/**
+ * The stack making room for a reply that joined it: the reply's own entrance, clock and curve.
+ *
+ * The bubbles above used to rise on a curve that covered most of the distance in a few frames,
+ * while the reply under them grew in over a third of a second — so they leapt clear and left a gap
+ * that the reply then slowly filled. On the same clock as the reply, they are pushed up by it.
+ */
+private val RestackSpec = tween<Float>(ArrivalMs, easing = ArrivalEasing)
 
 
 /**
@@ -169,12 +207,27 @@ private const val VERTICAL_BIAS = 1.75f
 fun FocusedReplyOverlay(
     entries: List<FocusedEntry>,
     /**
-     * Distance from the bottom of the screen to the top of the send bar, in pixels. The bar rides
-     * on the keyboard, and the keyboard is animating at exactly the moment this overlay opens, so
-     * this is re-read as it moves: the lifted bubbles fly straight to where the bar is going to land
-     * rather than aiming at the wrong place and correcting once the keyboard settles.
+     * Distance from the bottom of the screen to where the top of the send bar is *going to* rest,
+     * in pixels. The bar rides on the keyboard, and the keyboard is animating at exactly the moment
+     * this overlay opens, so this is the keyboard's destination rather than its position: the lifted
+     * bubbles fly straight to where the bar is going to land rather than aiming at the wrong place
+     * and correcting once the keyboard settles.
+     *
+     * A destination changes once per keyboard movement, which is the other half of the point. The
+     * position changes on every frame of one, and handed over as a value it recomposed this overlay
+     * — and the screen around it — on every one of those frames: the stack gliding into the middle
+     * as the keys went down did it at whatever rate the screen could keep up with.
      */
     composerInset: Float,
+    /**
+     * Where the top of the send bar actually is on this frame, in the same terms. Read only while
+     * drawing, never in composition — see [composerInset].
+     *
+     * The stack moves on its own clock, so on its way down onto a bar that is rising with the
+     * keyboard it could be overtaken by it. This is the floor it is held above while that happens:
+     * it rides on the bar until its own curve has caught up, rather than sliding under it.
+     */
+    liveComposerInset: () -> Float,
 
     /**
      * Where an entry's bubble should fly back to, resolved at the moment the overlay closes so it
@@ -192,26 +245,20 @@ fun FocusedReplyOverlay(
      */
     homeShape: (Message) -> HomeShape? = { null },
     /**
-     * How far the stack has moved from resting on the send bar (0) to the middle of the screen (1).
+     * Whether the stack belongs in the middle of the screen rather than on the send bar.
      *
      * A focused reply is about to be typed into, so it sits where the typing will be. A thread
      * lifted for *reading* — with no keyboard up — has no such anchor, and parked against a send
      * bar resting on the navigation bar it hung off the bottom of the screen with the whole of it
      * empty above. Centred, the thread is simply the thing on screen.
      *
-     * A share rather than a switch, so the screen can hand over the keyboard's own progress while
-     * the keys are leaving — see [following].
+     * A switch, not a share. It used to be the keyboard's own progress, blended between a bar that
+     * was itself moving with the keys and the middle of the screen — and a blend between a moving
+     * end and a still one is a curve that overshoots: the stack sank with the bar and then climbed
+     * back up to the middle. It now flips once, as the keys set off, and the stack glides there on
+     * its own clock. See [SETTLE_MS].
      */
-    centering: Float = 0f,
-    /**
-     * Whether [composerInset] and [centering] are tracking something that is moving on its own
-     * frames — the keyboard on its way down — and should be followed exactly rather than eased to.
-     *
-     * Eased on the stack's own clock, the move off the bar ran on a different curve and a different
-     * duration from the keys it was answering, and finished after them. Followed, the stack and the
-     * keyboard are one movement.
-     */
-    following: Boolean = false,
+    centred: Boolean = false,
     /**
      * How much of the top of the screen the header covers, in pixels.
      *
@@ -262,13 +309,42 @@ fun FocusedReplyOverlay(
         val positions = mutableMapOf<String, Float>()
         var bottom = -stackGapPx
         for (index in entries.indices.reversed()) {
-            val id = entries[index].message.id
+            val key = entries[index].key
             // Nothing is placed until it has been measured; until then it stays where it started.
-            val height = heights[id] ?: continue
-            positions[id] = bottom - height
+            val height = heights[key] ?: continue
+            positions[key] = bottom - height
             bottom -= height + entryGapPx
         }
         positions
+    }
+
+    /**
+     * The stack's shape as everything else reads it: the last reading that had every entry in it.
+     *
+     * A reply joining the stack has no height on the frame it is composed in. Read straight off
+     * [offsets] for that frame, the stack was one bubble short — centred on the wrong span, its
+     * scroll range collapsed to nothing — and snapped there, then snapped back a frame later when
+     * the reply had been measured. That was the flicker under a send. Held, the stack keeps its
+     * shape until the reply has a height to add to it, and then changes once.
+     */
+    val lastWhole = remember { arrayOfNulls<Map<String, Float>>(1) }
+    if (entries.isNotEmpty() && offsets.size == entries.size) lastWhole[0] = offsets
+    val geometry = lastWhole[0]?.takeIf { entries.isNotEmpty() }
+
+    /**
+     * When the stack last grew, by the uptime clock.
+     *
+     * What the resting line moves on depends on why it moved: a reply joining the stack moves it on
+     * the reply's own entrance, everything else on the long settle. A send moves it twice in two
+     * frames — the bar shrinking as the draft clears, then the stack re-centring once the reply has
+     * a height — so this is a short window rather than a single frame, and both land inside it.
+     * Plain fields: written in composition, read by an effect, and nothing needs to redraw for them.
+     */
+    val grewAt = remember { longArrayOf(Long.MIN_VALUE / 2) }
+    val counted = remember { intArrayOf(entries.size) }
+    if (entries.size != counted[0]) {
+        if (entries.size > counted[0]) grewAt[0] = SystemClock.uptimeMillis()
+        counted[0] = entries.size
     }
 
     LaunchedEffect(closing) {
@@ -277,6 +353,7 @@ fun FocusedReplyOverlay(
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val screenHeightPx = constraints.maxHeight.toFloat()
+        val stackGapPx = with(density) { StackGap.toPx() }
 
         /**
          * The line the stack is built up from: the send bar's top edge, or the point that leaves
@@ -288,7 +365,8 @@ fun FocusedReplyOverlay(
          * centring it is a matter of solving for the anchor that puts that span's middle on the
          * screen's.
          */
-        val measured = entries.isNotEmpty() && offsets.size == entries.size
+        val measured = geometry != null
+        val stackTop = geometry?.values?.minOrNull()
 
         /**
          * How tall the stack is, and how much room there is between the header and the send bar to
@@ -298,17 +376,19 @@ fun FocusedReplyOverlay(
          * fit. Once it doesn't, two things change: the stack stops trying to centre itself — there
          * is no centre to find when both ends are off the screen — and it starts scrolling instead.
          */
-        val stackSpan = if (measured) -offsets.values.min() + with(density) { StackGap.toPx() } else 0f
+        val stackSpan = if (stackTop != null) -stackTop + stackGapPx else 0f
         val room = (screenHeightPx - composerInset) - topInset
         val overflowing = measured && stackSpan > room
 
         val barAnchor = screenHeightPx - composerInset
-        val centreAnchor = if (measured && !overflowing) {
-            screenHeightPx / 2f - (offsets.values.min() - with(density) { StackGap.toPx() }) / 2f
+        val anchor = if (centred && stackTop != null && !overflowing) {
+            // Kept between the header and the bar it is centred over. A tall stack's middle on
+            // the screen's middle could put its bottom under a tall send bar, which it then rested
+            // behind — it fits the room, so the room is where it goes.
+            (screenHeightPx / 2f - (stackTop - stackGapPx) / 2f).coerceIn(topInset - stackTop, barAnchor)
         } else {
             barAnchor
         }
-        val anchor = barAnchor + (centreAnchor - barAnchor) * centering.coerceIn(0f, 1f)
 
         /**
          * How far the stack has been dragged, and how far it is allowed to go.
@@ -323,10 +403,16 @@ fun FocusedReplyOverlay(
         var scroll by remember { mutableFloatStateOf(0f) }
         // Re-clamped rather than only clamped on drag: the keyboard opening under an open thread
         // changes how much room there is, and a scroll that was legal a moment ago may no longer be.
-        val settledScroll = scroll.coerceIn(0f, maxScroll)
+        // Read only while drawing — a drag changes it on every frame.
+        fun scrollNow(): Float = scroll.coerceIn(0f, maxScroll)
         // A reply joining the stack pushes it up; the thing you just sent is the thing you want to
-        // see, so the view goes back to the end of the thread to meet it.
-        LaunchedEffect(entries.size) { scroll = 0f }
+        // see, so the view goes back to the end of the thread to meet it — on the reply's clock,
+        // rather than in a cut that jumped the whole stack on the frame it was sent.
+        LaunchedEffect(entries.size) {
+            val from = scroll.coerceIn(0f, maxScroll)
+            if (from > 0f) animate(from, 0f, animationSpec = RestackSpec) { value, _ -> scroll = value }
+            else scroll = 0f
+        }
 
         /**
          * The anchor as the bubbles actually see it: snapped until the stack has been measured,
@@ -341,24 +427,33 @@ fun FocusedReplyOverlay(
          */
         val stackAnchor = remember { Animatable(anchor) }
         var primed by remember { mutableStateOf(false) }
-        LaunchedEffect(anchor, measured, following) {
-            when {
-                // Kept level with the line it is following, so that when the following stops there
-                // is nothing left for the ease to do.
-                following -> stackAnchor.snapTo(anchor)
-                primed -> stackAnchor.animateTo(anchor, tween(RESTACK_MS, easing = OpenEasing))
-                else -> {
-                    stackAnchor.snapTo(anchor)
-                    primed = measured
-                }
+        LaunchedEffect(anchor, measured) {
+            if (!primed) {
+                stackAnchor.snapTo(anchor)
+                primed = measured
+                return@LaunchedEffect
             }
+            if (stackAnchor.value == anchor) return@LaunchedEffect
+            val joining = SystemClock.uptimeMillis() - grewAt[0] < ArrivalMs
+            stackAnchor.animateTo(anchor, if (joining) RestackSpec else SettleSpec)
         }
+
         /**
-         * The anchor as drawn on this frame. While following, the line itself rather than the
-         * animatable chasing it: the effect above runs a frame after the composition that moved the
-         * line, and a stack a frame behind the keyboard is a stack visibly trailing it.
+         * The anchor as drawn on this frame — read only while drawing, so a stack gliding to a new
+         * line costs a redraw per frame and nothing more.
+         *
+         * Never below the send bar as it actually stands. The stack eases on its own clock and the
+         * bar rides the keyboard on the keyboard's, so where the bar is rising the stack would
+         * otherwise be overtaken and slide under it; held above it, it rides the bar up until its
+         * own curve is ahead again. Unprimed — the frame before the first measurement has been
+         * snapped in — the line itself, since the animatable has not been put there yet.
          */
-        val anchorNow = if (following) anchor else stackAnchor.value
+        fun anchorNow(): Float {
+            val eased = if (primed) stackAnchor.value else anchor
+            return minOf(eased, screenHeightPx - liveComposerInset())
+        }
+        /** The line every bubble is placed against: the anchor, carried by however far it is scrolled. */
+        fun stackBaseNow(): Float = anchorNow() + scrollNow()
 
         // On the way out each bubble is asked separately where it belongs now; whichever direction
         // that turns out to be is the direction it travels. A row that can't be measured — deleted,
@@ -387,10 +482,10 @@ fun FocusedReplyOverlay(
          * box each bubble reported inside its own wrapper.
          */
         val bubbleAt: (Offset) -> Pair<Message, Float>? = { at ->
-            val top = anchorNow + settledScroll
+            val top = stackBaseNow()
             entries.asReversed().firstNotNullOfOrNull { entry ->
-                val offset = offsets[entry.message.id]
-                val box = boxes[entry.message.id]
+                val offset = offsets[entry.key]
+                val box = boxes[entry.key]
                 if (offset == null || box == null) {
                     null
                 } else {
@@ -482,47 +577,43 @@ fun FocusedReplyOverlay(
         // Above the topmost bubble in the stack, which is where the oldest message rests. Only
         // once everything has been measured — until then there is no stack to head.
         //
-        // The stack's top is remembered rather than read straight off [measured]: a reply joining
-        // the stack leaves it unmeasured for a frame, and a header gated on that left composition
-        // and came back in from off the top of the screen. It stays put instead, and rides the
-        // restack up with the bubbles.
+        // Read off the held geometry rather than this frame's offsets: a reply joining the stack
+        // leaves it unmeasured for a frame, and a header gated on that left composition and came
+        // back in from off the top of the screen. It stays put instead, and rides the restack up
+        // with the bubbles.
         val oldest = entries.firstOrNull()?.message
-        var headerOffset by remember { mutableStateOf<Float?>(null) }
-        LaunchedEffect(measured, offsets) {
-            if (measured) headerOffset = offsets.values.min()
-        }
-        val topOffset = headerOffset
+        val topOffset = stackTop
         if (topOffset != null && oldest != null && oldest.createdAt > 0L) {
             FocusedHeader(
                 at = oldest.createdAt,
-                stackBase = anchorNow + settledScroll,
+                stackBase = ::stackBaseNow,
                 topOffset = topOffset,
                 closing = closing,
             )
         }
 
-        val lastId = entries.lastOrNull()?.message?.id
+        val lastKey = entries.lastOrNull()?.key
         entries.forEach { entry ->
-            key(entry.message.id) {
+            key(entry.key) {
                 FocusedBubble(
                     entry = entry,
                     // The scroll rides on the anchor rather than on each bubble: every one of them
                     // is placed against this line, so moving the line moves the stack as one piece
                     // and nothing inside it can drift out of order.
-                    composerTop = anchorNow + settledScroll,
-                    offset = offsets[entry.message.id],
+                    composerTop = ::stackBaseNow,
+                    offset = offsets[entry.key],
                     returning = returning,
                     landingNow = { measureReturn(entry.message.id) },
                     homeShape = if (returning) homeShape(entry.message) else null,
                     screenHeightPx = screenHeightPx,
                     onHeight = { height ->
-                        heights = if (heights[entry.message.id] == height) heights else heights + (entry.message.id to height)
+                        heights = if (heights[entry.key] == height) heights else heights + (entry.key to height)
                     },
                     onBubbleBox = { box ->
-                        boxes = if (boxes[entry.message.id] == box) boxes else boxes + (entry.message.id to box)
+                        boxes = if (boxes[entry.key] == box) boxes else boxes + (entry.key to box)
                     },
                     // One callback for the whole overlay, fired by whichever bubble is last in the stack.
-                    onReturned = if (entry.message.id == lastId) onClosed else null,
+                    onReturned = if (entry.key == lastKey) onClosed else null,
                     myHandles = myHandles,
                 )
             }
@@ -551,8 +642,11 @@ fun FocusedReplyOverlay(
 private fun FocusedHeader(
     /** When the oldest message in the stack was sent. */
     at: Long,
-    /** The line the stack is placed against, in screen coordinates. */
-    stackBase: Float,
+    /**
+     * The line the stack is placed against on this frame, in screen coordinates. Asked for while
+     * drawing, never in composition: the line glides, and the header rides it.
+     */
+    stackBase: () -> Float,
     /** The stack's top edge relative to [stackBase] — the topmost bubble's resting offset. */
     topOffset: Float,
     /** Raised while the whole overlay is on its way out, which sends this back the way it came. */
@@ -563,7 +657,7 @@ private fun FocusedHeader(
     /** The offset as drawn — eased on the bubbles' own restack clock, so it rises with them. */
     val rest = remember { Animatable(topOffset) }
     LaunchedEffect(topOffset) {
-        rest.animateTo(topOffset, tween(RESTACK_MS, easing = OpenEasing))
+        rest.animateTo(topOffset, RestackSpec)
     }
     /** 0 with the header off the top of the screen, 1 with it resting above the stack. */
     val arrival = remember { Animatable(0f) }
@@ -571,7 +665,9 @@ private fun FocusedHeader(
         if (closing) {
             arrival.animateTo(0f, tween(CLOSE_MS, easing = CloseEasing))
         } else {
-            arrival.animateTo(1f, tween(OPEN_MS, easing = OpenEasing))
+            // The lift's vertical leg, clock and curve: the date comes down over the stack exactly
+            // as the stack comes up under it.
+            arrival.animateTo(1f, tween(OPEN_MS, easing = LiftEasing))
         }
     }
     Box(
@@ -582,7 +678,7 @@ private fun FocusedHeader(
                 // Its own height above the screen's edge is far enough to be genuinely gone —
                 // starting it at zero has the first frame drawn across the header behind it.
                 val from = -height
-                val stackTop = stackBase + rest.value
+                val stackTop = stackBase() + rest.value
                 translationY = from + (stackTop - height - from) * arrival.value
                 // Fades over the first part of the trip only, so most of what you see is travel.
                 alpha = (arrival.value * 2.2f).coerceAtMost(1f)
@@ -597,8 +693,11 @@ private fun FocusedHeader(
 @Composable
 private fun FocusedBubble(
     entry: FocusedEntry,
-    /** The line the stack rests on: the send bar's top edge, or the screen's own middle. */
-    composerTop: Float,
+    /**
+     * The line the stack rests on this frame: the send bar's top edge, or the screen's own middle.
+     * Read while drawing, so the stack can glide without this bubble recomposing for it.
+     */
+    composerTop: () -> Float,
     /** Resting position relative to the send bar, or `null` until the bubble is measured. */
     offset: Float?,
     /** Raised once, when the overlay closes: every bubble sets off home on it. */
@@ -655,8 +754,18 @@ private fun FocusedBubble(
      * wrapper is the right thing to carry it.
      */
     val splitSwipe = LocalSettings.current.bubbleType == BubbleStyle.APPLE
-    /** How far along the trip out of the thread this bubble is: 0 at [startY], 1 in the stack. */
-    val lift = remember { Animatable(0f) }
+    /**
+     * How far along the trip out of the thread this bubble is, on each axis: 0 where it started, 1
+     * in the stack.
+     *
+     * Two clocks rather than one progress read at two rates. Bending a single ease-out with an
+     * exponent above one gave the vertical leg an ease-*in* — it hung where it was for the first
+     * frames and then dove — and one below it snapped the swipe back almost at once. Each axis now
+     * runs a true ease-out of its own, the sideways one longer, which is what curves the path: the
+     * bubble arrives in its row while it is still drifting back into line.
+     */
+    val liftY = remember { Animatable(0f) }
+    val liftX = remember { Animatable(0f) }
     /** The resting offset itself, animated so a reply joining the stack pushes the quote up. */
     val rest = remember { Animatable(0f) }
     /** 0 while the overlay is open, 1 once the bubble has landed back in the thread. */
@@ -685,7 +794,7 @@ private fun FocusedBubble(
     val flight = remember { Flight() }
 
     /**
-     * What is left of the swipe, which decays to nothing over the first part of the flight.
+     * What is left of the swipe, which decays to nothing over the sideways leg of the flight.
      *
      * Given to the bubble rather than to the wrapper on Apple. Carried by the wrapper, the face and
      * the name — which had been standing still in the thread while the message slid out from
@@ -693,7 +802,7 @@ private fun FocusedBubble(
      * the way to the stack. They have nowhere to go: they were already where they end up, and the
      * only thing with a distance to cover is the message.
      */
-    fun swipeX(): Float = startX * (1f - lift.value.pow(HORIZONTAL_BIAS)) * (1f - drop.value)
+    fun swipeX(): Float = startX * (1f - liftX.value) * (1f - drop.value)
 
     // Out of the thread — once. Keyed on having a place at all, not on the place itself.
     //
@@ -709,19 +818,22 @@ private fun FocusedBubble(
         placed = true
         if (isNewReply) {
             // Nowhere to travel from, so no lift to run: straight to the end of it, and grow.
-            lift.snapTo(1f)
+            liftY.snapTo(1f)
+            liftX.snapTo(1f)
             arrival.animateTo(1f, tween(ArrivalMs, easing = ArrivalEasing))
         } else {
-            lift.animateTo(1f, tween(OPEN_MS, easing = OpenEasing))
+            launch { liftX.animateTo(1f, tween(SWIPE_RETURN_MS, easing = SwipeEasing)) }
+            liftY.animateTo(1f, tween(OPEN_MS, easing = LiftEasing))
         }
     }
 
     // Every later change of place: the stack making room for a reply that joined it. On its own
-    // clock, so a restack never touches the flight above or the trip home below.
+    // clock, so a restack never touches the flight above or the trip home below — and on the
+    // reply's clock, so the bubbles above are pushed up by it rather than leaping clear of it.
     LaunchedEffect(offset) {
         val target = offset ?: return@LaunchedEffect
         if (!placed || homing) return@LaunchedEffect
-        rest.animateTo(target, tween(RESTACK_MS, easing = OpenEasing))
+        rest.animateTo(target, RestackSpec)
     }
 
     // Home. Keyed on the close alone, for the same reason as the flight out: a height changing on
@@ -770,15 +882,10 @@ private fun FocusedBubble(
             .fillMaxWidth()
             .onSizeChanged { onHeight(it.height.toFloat()) }
             .graphicsLayer {
-                val progress = lift.value
-                // Sideways first, downward after: the same progress read at two different rates,
-                // which is what curves the path rather than ruling a line along it.
-                val sideways = progress.pow(HORIZONTAL_BIAS)
                 if (!homing) {
-                    val downward = progress.pow(VERTICAL_BIAS)
-                    val resting = composerTop + rest.value
+                    val resting = composerTop() + rest.value
                     val from = startY(resting)
-                    val open = from + (resting - from) * downward
+                    val open = from + (resting - from) * liftY.value
                     translationY = open
                     // Kept for the trip home, which sets off from exactly what is on screen now.
                     flight.bubbleTop = open + placement.inset
@@ -796,9 +903,8 @@ private fun FocusedBubble(
                     val bubbleTop = flight.from + (target - flight.from) * drop.value
                     translationY = bubbleTop - placement.inset
                 }
-                // Read for the curve either way; only spent here on the styles that swipe the
-                // whole row. See [swipeX].
-                translationX = if (splitSwipe) 0f else startX * (1f - sideways) * (1f - drop.value)
+                // Only spent here on the styles that swipe the whole row. See [swipeX].
+                translationX = if (splitSwipe) 0f else swipeX()
                 // Out of the corner it was sent from, exactly as the thread grows a sent row: the
                 // wrapper is full width with the bubble against its edge, so the wrapper's bottom
                 // corner on that side is the bubble's own.

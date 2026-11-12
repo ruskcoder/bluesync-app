@@ -59,11 +59,15 @@ private val EdgeMargin = 12.dp
  */
 private const val RESTING_FRACTION = 0.42f
 
-private const val OPEN_MS = 460
-private const val CLOSE_MS = 340
+private const val OPEN_MS = 600
+private const val CLOSE_MS = 440
 
-/** Eased at both ends and unhurried — the lift is meant to be followed, not just completed. */
-private val OpenEasing = CubicBezierEasing(0.4f, 0f, 0.2f, 1f)
+/**
+ * A strong ease-out with a long tail — the focused reply's own lift curve, so picking a message up
+ * and lifting it into a reply are the same kind of movement. It used to ease in at both ends, which
+ * spent the start of the lift barely moving and read as a delay before the message responded.
+ */
+private val OpenEasing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f)
 
 /**
  * Off the mark at once and slowing all the way into the stop, rather than easing in at both ends.

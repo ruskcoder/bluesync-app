@@ -249,6 +249,12 @@ class IMessageSender(
         runs: List<TextRun> = emptyList(),
         /** The send effect to play at both ends, where one was picked. */
         effect: MessageEffect? = null,
+        /**
+         * The id to write the row under, where the screen has already drawn the message under one —
+         * a reply typed into the focused stack joins it before this returns. Left null, the row is
+         * given a fresh id here as always.
+         */
+        localId: String? = null,
     ): Message? {
         val body = text.trim()
         if (body.isEmpty()) return null
@@ -267,7 +273,7 @@ class IMessageSender(
             Log.d(TAG, "reply to ${replyTo.id} -> guid=${replyTarget?.guid} part=${replyTarget?.replyPart}")
         }
 
-        val pending = rows.recordPending(target, body, replyTo, stored, effect) ?: return null
+        val pending = rows.recordPending(target, body, replyTo, stored, effect, localId ?: makeId()) ?: return null
 
         // In the table before the trip starts, so a resume that runs while it is out does not
         // mistake it for a send the process lost — see [resumeInterruptedSends].

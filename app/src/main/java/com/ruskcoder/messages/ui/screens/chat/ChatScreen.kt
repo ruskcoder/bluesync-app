@@ -88,6 +88,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
@@ -273,6 +274,10 @@ import com.ruskcoder.messages.ui.theme.ChatThemeProvider
 import com.ruskcoder.messages.ui.theme.LocalSettings
 import com.ruskcoder.messages.util.KeyboardHeightStore
 import com.ruskcoder.messages.util.SavedTo
+import com.ruskcoder.messages.util.formatClock
+import com.ruskcoder.messages.util.makeId
+import com.ruskcoder.messages.data.model.trimRuns
+import com.ruskcoder.messages.ui.components.ArrivalMs
 import com.ruskcoder.messages.util.copyMediaToClipboard
 import com.ruskcoder.messages.util.saveAttachmentToDevice
 import com.ruskcoder.messages.util.shareMedia
@@ -352,6 +357,12 @@ private val MinKeyboardHeight = 120.dp
 
 /** How long the lift is willing to aim at a remembered keyboard height before giving up on one. */
 private const val KeyboardPredictionMs = 700L
+
+/**
+ * How long the bubble above a reply sent into the focused stack keeps its tail: the reply's own
+ * entrance and a beat, the same wait the conversation gives a tail before handing it down a run.
+ */
+private const val StackTailHandoverMs = ArrivalMs + 100L
 
 /**
  * How long the card below the send bar takes to open into an empty slot, or close back out of one.
@@ -1418,29 +1429,21 @@ fun ChatScreen(
     }
 
     /**
-     * The keyboard on its way down, and how much of it is still showing.
-     *
-     * A lifted thread re-settles when the keyboard goes — off the send bar and into the middle of
-     * the screen — and it used to wait to be told. Whether the keyboard is visible only turns false
-     * once the keys have *finished* leaving, so the stack rode the bar down and then made a move of
-     * its own afterwards: two movements for one dismissal. Read from where the keys are going and
-     * how far they have got, the stack travels on the keyboard's own frames and arrives with it.
+     * Whether a lifted stack belongs in the middle of the screen: no keyboard up, and none on its
+     * way. Decided from where the keys are *going*, so it flips the moment they set off rather than
+     * once they have finished leaving — and it flips once, which is all the stack needs to glide
+     * there on its own clock. See [FocusedReplyOverlay]'s `centred`.
      */
-    fun keyboardLeavingNow(): Boolean = imeTargetNow() == 0.dp && bottomSlotNow() > navBottomNow()
-    fun keyboardShowingNow(): Float = if (keyboardHeight > 0f) {
-        ((bottomSlotNow() - navBottomNow()) / keyboardHeight.dp).coerceIn(0f, 1f)
-    } else {
-        0f
-    }
-    /** How centred the lifted stack is: 0 resting on the send bar, 1 in the middle of the screen. */
-    fun stackCenteringNow(): Float = if (awaitingKeyboard || imeTargetNow() > 0.dp) 0f else 1f - keyboardShowingNow()
+    fun stackCentredNow(): Boolean = !awaitingKeyboard && imeTargetNow() == 0.dp
+
     /**
-     * The slot the stack is built up from: where the bar is going, or — while the keys are leaving —
-     * where the bar actually is on this frame, since that is what is being followed.
-     *
-     * Only ever read while a stack is lifted, so only a lifted stack pays for following the keys.
+     * Where the top of the send bar actually is on this frame, as the lifted stack measures it — the
+     * floor it is kept above while it glides. Read only by the overlay while it draws; remembered
+     * once so the overlay is handed the same lambda every time. See [composerStackProvider].
      */
-    fun stackSlotNow(): Dp = if (keyboardLeavingNow()) bottomSlotNow() else focusRestingSlotNow()
+    val liveStackInset: () -> Float = remember(density) {
+        { with(density) { (bottomSlotNow() + bottomBarHeight + 4.dp).toPx() } }
+    }
 
     /**
      * The name to put on the "has notifications silenced" line, or null when there is no line.
@@ -1678,6 +1681,43 @@ fun ChatScreen(
         keyboardController?.show()
     }
 
+    /**
+     * Puts a reply we just sent on the end of the focused stack.
+     *
+     * The same reading the rest of the stack gets — see [stackEntries]. A message landing under one
+     * of your own continues that run rather than starting its own, so a handful of sends is one
+     * stack of bubbles instead of a column of them each wearing a tail and a name of its own.
+     *
+     * The bubble above keeps its tail until the reply has grown in, the way the conversation hands a
+     * tail down a run — see `tailHeldBy` in the thread. Taken off as the reply was added, it vanished
+     * a frame before there was anything under it to have taken it, and the run had no tail at all
+     * for the length of the arrival.
+     */
+    fun joinStack(message: Message) {
+        val under = focusedEntries.lastOrNull()
+        val continues = under != null && under.message.mine == message.mine && under.message.senderId() == message.senderId()
+        focusedEntries = focusedEntries + FocusedEntry(
+            message,
+            originTop = null,
+            isFirstInRun = !continues,
+            sender = senderOf(message),
+            quotedSender = quotedSenderOf(message),
+            // A reply joining the stack answers the bubble directly above it — that is what a stack
+            // is — so the reference it would draw is a picture of a message already on screen, an
+            // inch away. Left to work it out for itself it had no idea what was above it, drew the
+            // outline anyway, and the stack came out with a reference in it that vanished the
+            // moment the thread was reopened from the conversation, where the adjacency is visible.
+            quoteAdjacent = true,
+            hideQuote = true,
+        )
+        if (continues && under != null) {
+            coroutineScope.launch {
+                delay(StackTailHandoverMs)
+                focusedEntries = focusedEntries.map { if (it.key == under.key) it.copy(isLastInRun = false) else it }
+            }
+        }
+    }
+
     fun sendMessage() {
         // A poll swallows the draft's words: they are its title, not a message of its own. It also
         // goes out on a path of its own — a balloon, not text — so the ordinary send below never
@@ -1729,6 +1769,42 @@ fun ChatScreen(
         val quoted = replyTo
         val wasFocused = focused
         replyTo = null
+
+        /**
+         * A reply typed into the focused stack, joining it on this frame rather than once the store
+         * has written it.
+         *
+         * Waiting for the write is waiting on a lock the sync shares, so the draft cleared, the bar
+         * shrank and the stack settled onto it — and only then, a few frames later or a good deal
+         * more under a busy sync, did the reply turn up and push everything back up again. Built
+         * here under the id the store is about to be told to use, it is the row the store will hand
+         * back, so the thread already knows to leave it to the stack when it arrives.
+         *
+         * Words alone: anything carrying pictures, files, a game or a poll sends those first, and
+         * the words join the stack once they have gone, the way they always have.
+         */
+        val joining = if (wasFocused && poll == null && game == null && pictures.isEmpty() && files.isEmpty() && body.isNotBlank()) {
+            val trimmed = body.trim()
+            val now = System.currentTimeMillis()
+            Message.Text(
+                id = makeId(),
+                text = trimmed,
+                runs = trimRuns(body, trimmed, runs),
+                effect = effect,
+                mine = true,
+                time = formatClock(now),
+                createdAt = now,
+                status = null,
+                replyTo = quoted,
+            )
+        } else {
+            null
+        }
+        if (joining != null) {
+            joinStack(joining)
+            // The next thing typed answers this one — see the note at the end of the send below.
+            replyTo = ReplyPreview(joining.id, senderName(joining), joining.preview(), joining.mine)
+        }
 
         coroutineScope.launch {
             // One message per picture, in the order they were pasted, and the words last. Bundling
@@ -1810,37 +1886,36 @@ fun ChatScreen(
                 carriedQuote = null
             }
             if (body.isBlank()) return@launch
-            val sent = imessageSender.sendText(chatId, identity, body, carriedQuote, runs, effect)
+            val sent = imessageSender.sendText(chatId, identity, body, carriedQuote, runs, effect, localId = joining?.id)
+            if (joining != null) {
+                // The reply is already in the stack; what comes back is the row it stands for.
+                when {
+                    // Never written, so there is nothing for the bubble to stand for.
+                    sent == null -> {
+                        focusedEntries = focusedEntries.filterNot { it.key == joining.id }
+                        if (replyTo?.id == joining.id) replyTo = quoted
+                    }
+                    // Normally the very message already showing. A path that names its own rows
+                    // (a conversation that is not iMessage) hands back a different id, and the
+                    // bubble takes it on under the key it was born with, so it is not grown twice.
+                    sent != joining -> {
+                        focusedEntries = focusedEntries.map { if (it.key == joining.id) it.copy(message = sent) else it }
+                        if (replyTo?.id == joining.id) replyTo = ReplyPreview(sent.id, senderName(sent), sent.preview(), sent.mine)
+                    }
+                }
+                return@launch
+            }
             // In focus mode the reply joins the lifted stack instead of the thread behind the blur:
             // the quoted message rises to make room and the reply settles under it. The
             // conversation behind it is not what is being read, so it is left where it was.
             // Nothing to do in the thread's case: the row landing at the tail is what moves the
             // conversation, and only if it was at the tail to begin with. See the effect on
             // `messages.lastOrNull()`.
-            if (wasFocused && sent != null) {
-                // The same reading the rest of the stack gets — see [stackEntries]. A message
-                // landing under one of your own continues that run rather than starting its own,
-                // so a handful of sends is one stack of bubbles instead of a column of them each
-                // wearing a tail and a name of its own.
-                val under = focusedEntries.lastOrNull()?.message
-                val continues = under != null && under.mine == sent.mine && under.senderId() == sent.senderId()
-                focusedEntries = focusedEntries.mapIndexed { index, entry ->
-                    if (continues && index == focusedEntries.lastIndex) entry.copy(isLastInRun = false) else entry
-                } + FocusedEntry(
-                    sent,
-                    originTop = null,
-                    isFirstInRun = !continues,
-                    sender = senderOf(sent),
-                    quotedSender = quotedSenderOf(sent),
-                    // A reply joining the stack answers the bubble directly above it — that is what
-                    // a stack is — so the reference it would draw is a picture of a message already
-                    // on screen, an inch away. Left to work it out for itself it had no idea what
-                    // was above it, drew the outline anyway, and the stack came out with a
-                    // reference in it that vanished the moment the thread was reopened from the
-                    // conversation, where the adjacency is visible.
-                    quoteAdjacent = true,
-                    hideQuote = true,
-                )
+            //
+            // Only while the stack is still up: words that went out behind pictures can come back
+            // after the overlay has been closed, and joining an empty stack opened a new one.
+            if (wasFocused && sent != null && focusedEntries.isNotEmpty() && !focusClosing) {
+                joinStack(sent)
                 // And the next thing typed answers *this*, not the message the overlay opened on.
                 //
                 // The quote was cleared when the send started, as it is everywhere else, which left
@@ -2061,6 +2136,13 @@ fun ChatScreen(
      * message travels. The same flag decides both, since "the overlay is not drawing the quote" is
      * exactly "the row must keep it".
      */
+    /**
+     * Replies sent into the focused stack, which the thread behind the blur takes in without an
+     * entrance of its own — the stack is the one showing them arrive. See `MessageThread`'s `quietIds`.
+     */
+    val quietIds = remember(focusedEntries) {
+        focusedEntries.filter { it.originTop == null }.map { it.message.id }.toSet()
+    }
     val bubbleHiddenIds = remember(focusedEntries, menuTarget) {
         focusedEntries.filter { it.hideQuote }.map { it.message.id }.toSet() +
             // A long press lifts the message and nothing it is joined to. The quote over it and the
@@ -2496,8 +2578,16 @@ fun ChatScreen(
                       }
                     }
                    }
-                   if (chromeScrim > 0f) {
-                       Box(modifier = Modifier.matchParentSize().background(Color.Black.copy(alpha = chromeScrim)))
+                   // The dim's value is read while drawing, not here: it animates over every frame of
+                   // a lift opening and closing, and read in composition it recomposed the whole bar
+                   // on each of them, on exactly the frames the lift needed for itself.
+                   run {
+                       Box(
+                           modifier = Modifier.matchParentSize().drawBehind {
+                               val dim = chromeScrim
+                               if (dim > 0f) drawRect(Color.Black, alpha = dim)
+                           },
+                       )
                    }
                   }
                 },
@@ -2559,6 +2649,7 @@ fun ChatScreen(
                             // overlay instead.
                             hiddenIds = hiddenIds,
                             bubbleHiddenIds = bubbleHiddenIds,
+                            quietIds = quietIds,
                             transfers = attachmentTransfers,
                             highlightedId = search.currentHitId ?: arrivedAt,
                             peerName = identity.name.ifBlank { "They" },
@@ -2809,12 +2900,15 @@ fun ChatScreen(
                         if (focused) {
                             FocusedReplyOverlay(
                                 entries = focusedEntries,
-                                composerInset = with(density) { (stackSlotNow() + bottomBarHeight + 4.dp).toPx() },
+                                // Where the bar is going, not where it is: this changes once per
+                                // keyboard movement, so the screen recomposes once for it. The bar's
+                                // position on each frame goes over as a lambda the overlay reads
+                                // only while drawing.
+                                composerInset = with(density) { (focusRestingSlotNow() + bottomBarHeight + 4.dp).toPx() },
+                                liveComposerInset = liveStackInset,
                                 // No keyboard means nothing is being typed into, so there is no send
                                 // bar for the stack to belong to — it belongs to the screen instead.
-                                // Handed over in step with the keys as they leave — see [keyboardLeavingNow].
-                                centering = stackCenteringNow(),
-                                following = keyboardLeavingNow(),
+                                centred = stackCentredNow(),
                                 // Where a scrolled thread stops, so its oldest message parks under
                                 // the app bar rather than behind it.
                                 topInset = with(density) { padding.calculateTopPadding().toPx() },

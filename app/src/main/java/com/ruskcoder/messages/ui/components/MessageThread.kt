@@ -707,6 +707,16 @@ fun MessageThread(
      */
     bubbleHiddenIds: Set<String> = emptySet(),
     /**
+     * Rows that arrive without being shown arriving: replies sent into the focused stack.
+     *
+     * The stack draws them, growing in under the message they answer, and here they are hidden
+     * behind the blur anyway. Played here as well, the conversation grew a row and handed its
+     * receipt down to it — a third of a second of the whole blurred thread moving, every frame of
+     * which re-ran the blur over the full screen while the stack was trying to animate on top of
+     * it. So they land at full height, the receipt already under them, in one frame.
+     */
+    quietIds: Set<String> = emptySet(),
+    /**
      * The attachments still going out, keyed by the row they belong to.
      *
      * Passed down rather than read from a composition local at the top: the thread is the only
@@ -896,7 +906,8 @@ fun MessageThread(
     // The frame a send lands, before the effect below has had a chance to start the handover. Read
     // as "no handover" it put the receipt on the new message for that one frame — the old row's line
     // blinked out and straight back in. Until the effect catches up, it stays where it was.
-    val pendingFrom = previousMine[0]?.takeIf { lastMineId != null && it != lastMineId }
+    // Not for a row that arrives quietly — see [quietIds]. It takes the receipt on the frame it lands.
+    val pendingFrom = previousMine[0]?.takeIf { lastMineId != null && it != lastMineId && lastMineId !in quietIds }
     val receiptOn = handover?.on ?: pendingFrom ?: lastMineId
     val receiptLeaving = handover?.leaving
     LaunchedEffect(lastMineId) {
@@ -905,6 +916,10 @@ fun MessageThread(
         // A conversation loading is not a handover — nor is the first message in one, which takes
         // the receipt from nobody.
         if (from == null || lastMineId == null || from == lastMineId) return@LaunchedEffect
+        if (lastMineId in quietIds) {
+            handover = null
+            return@LaunchedEffect
+        }
         // The receipt stays where it is while the new message plays its arrival: a send has its own
         // animation, and starting the move in the middle of it put three things on screen at once.
         handover = Handover(on = from, leaving = null)
@@ -1064,7 +1079,7 @@ fun MessageThread(
                     bubbleType = settings.bubbleType,
                     // A header that arrives with the message under it opens on that message's own
                     // curve — see [SectionBreakLabel]. Everything else is simply there.
-                    arriving = item.heads in arrivals,
+                    arriving = item.heads in arrivals && item.heads !in quietIds,
                     // The list's own fade is left to the way out only: on the way in the header
                     // now has an entrance of its own, and two of them ran against each other.
                     modifier = Modifier.animateItem(fadeInSpec = null, placementSpec = null),
@@ -1121,7 +1136,7 @@ fun MessageThread(
                 showReceipt = id == receiptOn || id == receiptLeaving || holdsRead(id),
                 receiptVisible = id == receiptOn || id == heldReadId,
                 receiptHandedOver = handover?.leaving != null && id == handover?.on,
-                arriving = id in arrivals,
+                arriving = id in arrivals && id !in quietIds,
                 bubbleType = settings.bubbleType,
                 hidden = id in hiddenIds,
                 bubbleHidden = id in bubbleHiddenIds,

@@ -32,8 +32,10 @@ android {
         applicationId = "com.ruskcoder.messages"
         minSdk = 24
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0"
+        // CI passes a monotonically increasing code (the run number) so every upload to Play is
+        // accepted; local builds keep 1.
+        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 1
+        versionName = (project.findProperty("versionName") as String?) ?: "1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -53,9 +55,21 @@ android {
         checkReleaseBuilds = false
     }
 
+    // Release signing comes from the environment (CI secrets); without it the release build falls
+    // back to the debug key so local `assembleRelease` keeps working.
+    val releaseKeystore = System.getenv("KEYSTORE_FILE")?.takeIf { File(it).isFile }
+    if (releaseKeystore != null) {
+        signingConfigs.create("release") {
+            storeFile = File(releaseKeystore)
+            storePassword = System.getenv("KEYSTORE_PASSWORD")
+            keyAlias = System.getenv("KEY_ALIAS")
+            keyPassword = System.getenv("KEY_PASSWORD")
+        }
+    }
+
     buildTypes {
         release {
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName(if (releaseKeystore != null) "release" else "debug")
             // R8: dead code out, the rest renamed and inlined. The rules that matter are for the Rust
             // bridge, which JNA reaches by reflection where R8 cannot see it — see proguard-rules.pro.
             // The ABI split is left to the app bundle, which already delivers each phone only the

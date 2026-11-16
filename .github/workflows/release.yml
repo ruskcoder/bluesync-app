@@ -31,10 +31,13 @@ jobs:
           ssh-key: ${{ secrets.PRIVATE_DEPLOY_KEY }}
           path: private
 
-      - name: Install prebuilt libunicorn
+      # Prebuilt libunicorn per ABI, and the FairPlay certs that rustpush embeds at compile time
+      # (gitignored in the public tree).
+      - name: Install private build inputs
         run: |
-          mkdir -p app/src/main/jniLibs
+          mkdir -p app/src/main/jniLibs rust/rustpush/certs
           cp -r private/prebuilt/* app/src/main/jniLibs/
+          cp -r private/rustpush-certs/fairplay rust/rustpush/certs/
 
       - uses: actions/setup-java@v4
         with:

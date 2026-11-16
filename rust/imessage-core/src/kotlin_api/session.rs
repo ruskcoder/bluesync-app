@@ -42,7 +42,7 @@ pub struct PhoneTarget {
     pub last_two_digits: String,
 }
 
-type Account = Arc<DebugMutex<AppleAccount<DefaultAnisetteProvider>>>;
+pub(crate) type Account = Arc<DebugMutex<AppleAccount<DefaultAnisetteProvider>>>;
 
 /// State that only exists between `login()` and a terminal [`LoginStep`].
 #[derive(Default)]
@@ -81,9 +81,9 @@ const PRESENCE_RETRY: std::time::Duration = std::time::Duration::from_secs(60);
 ///
 /// Deliberately leaner than `api::api::SharedPushState`, which additionally builds CloudKit,
 /// keychain, passwords, FindMy, shared streams and FaceTime clients. None of that is reachable
-/// from this app, and each one is a network dependency that can fail during setup. StatusKit is
-/// the one exception, and it is built lazily for the same reason the others are absent: nothing
-/// about opening a connection should depend on it.
+/// from this app, and each one is a network dependency that can fail during setup. StatusKit and
+/// Find My are the exceptions, and they are built lazily for the same reason the others are absent:
+/// nothing about opening a connection should depend on them.
 #[derive(uniffi::Object)]
 pub struct Session {
     pub(crate) dir: String,
@@ -113,6 +113,10 @@ pub struct Session {
     /// Who the app last asked to watch, as it spelled them — kept so the subscription can be
     /// rebuilt when somebody new shares their Focus with us mid-session.
     pub(crate) focus_handles: AsyncMutex<Vec<String>>,
+    /// Built the first time the Find My page opens. See [`Session::find_my_refresh`].
+    pub(crate) find_my: AsyncMutex<super::findmy::FindMyState>,
+    /// Keeps Apple sending the push that announces a shared location. Dropping it stops them.
+    _find_my_interest: rustpush::APSInterestToken,
     /// Attachments that reached Apple for a message that has not been confirmed as sent yet.
     ///
     /// The upload and the send are one call from the app's side, so a send that fails after its
@@ -174,6 +178,7 @@ async fn open(
 
     // Subscribe before returning, so pushes arriving between `connect` and the first `next_event`
     // are buffered by the broadcast channel rather than dropped.
+    let find_my_interest = conn.request_topics(&["com.apple.private.alloy.fmf", "com.apple.private.alloy.fmd"]).await;
     let aps = api::subscribe_conn(&conn);
     let (local_tx, local_rx) = mpsc::channel(256);
 
@@ -191,6 +196,8 @@ async fn open(
         presence: AsyncMutex::new(Presence::Unbuilt),
         focus_interest: AsyncMutex::new(None),
         focus_handles: AsyncMutex::new(Vec::new()),
+        find_my: AsyncMutex::default(),
+        _find_my_interest: find_my_interest,
         uploads: Default::default(),
     }))
 }

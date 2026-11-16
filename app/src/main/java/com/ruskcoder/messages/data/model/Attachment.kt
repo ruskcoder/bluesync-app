@@ -65,6 +65,23 @@ sealed class Attachment {
         val label: String? = null,
     ) : Attachment()
 
+    /**
+     * Someone sharing or asking for their live location, through Find My's iMessage extension.
+     *
+     * The coordinates are where they were when they sent it. How long is left is not on the wire,
+     * and comes from Find My when the bubble is drawn — see `LocationShares`.
+     */
+    @Serializable
+    @SerialName("location_share")
+    data class LocationShare(
+        val url: String? = null,
+        val bundleId: String? = null,
+        val senderHandle: String? = null,
+        val latitude: Double? = null,
+        val longitude: Double? = null,
+        val isRequest: Boolean = false,
+    ) : Attachment()
+
     /** `contactId` is the address-book id, so the card's Message action opens that person's thread. */
     @Serializable
     @SerialName("contact")
@@ -220,6 +237,7 @@ fun Attachment.preview(): String = when (this) {
     is Attachment.Video -> caption?.trim()?.takeIf { it.isNotEmpty() } ?: "Video"
     is Attachment.File -> name
     is Attachment.Location -> label ?: formatCoordinates(latitude, longitude)
+    is Attachment.LocationShare -> if (isRequest) "Requested your location" else "Shared their location"
     is Attachment.ContactCard -> name
     is Attachment.GameInvite -> displayName
     is Attachment.MediaGroup -> if (items.all { it is Attachment.Video }) "${items.size} videos" else "${items.size} photos"

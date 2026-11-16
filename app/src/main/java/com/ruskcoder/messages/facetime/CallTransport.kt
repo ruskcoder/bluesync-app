@@ -18,6 +18,12 @@ interface CallTransport {
     /** Who the call is with, as the protocol names them (a handle such as `tel:` or `mailto:`). */
     val remoteHandles: List<String>
 
+    /**
+     * [remoteHandles] as the conversation stands now: a group's members arrive over several
+     * messages, so the list a call rang in with can be short of the whole group.
+     */
+    suspend fun currentHandles(): List<String> = remoteHandles
+
     fun setSink(sink: CallMediaSink?)
 
     /** Answer a ringing incoming call. */

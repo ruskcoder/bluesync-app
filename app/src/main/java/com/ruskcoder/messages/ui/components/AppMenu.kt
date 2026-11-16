@@ -3,12 +3,10 @@ package com.ruskcoder.messages.ui.components
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.indication
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
@@ -23,7 +21,6 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
@@ -34,6 +31,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ProvideTextStyle
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -70,41 +68,39 @@ import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.ruskcoder.messages.ui.theme.LocalSettings
 import kotlin.math.roundToInt
 
 /**
  * One container for every menu in the app but one — the app bar's overflow, the selection bar's,
- * the member row's, the chat list's peek, and the long-press menu on a Material bubble.
+ * the member row's, the chat list's peek, and the long-press menu on a non-Apple bubble. An Apple
+ * bubble's menu keeps its own card; see [BubbleMenu].
  *
- * All of them are the card iOS puts under a long press: a dark film over a blurred copy of the
- * screen, with the rows held in off its edges so the highlight is a rounded shape of its own rather
- * than a full-bleed band that squares off the corners. The card is dark whatever the app's theme
- * is, the way iOS's context menus are — so its colours are literals here rather than roles out of
- * the colour scheme.
- *
- * The exception is the menu on an Apple bubble, which keeps its own card. See [BubbleMenu].
+ * All of them are a dark film over a blurred copy of the screen, with fully rounded ends: every row
+ * is a pill held in off the card's edge, the press is a Material ripple clipped to that pill, and
+ * the card's corner is the pill's radius plus the inset, so a one-row menu is a pill itself. The
+ * card is dark whatever the app's theme is — so its colours are literals here rather than roles out
+ * of the colour scheme.
  */
 object AppMenu {
-    /** A generous corner, the soft card iOS 26 puts under a long press. */
-    val shape: Shape = RoundedCornerShape(22.dp)
-
-    /** How far a row sits in from the card's edge. */
-    val itemInset = 6.dp
-
-    /**
-     * The card's radius less the inset, which is the one radius that leaves an even gap all the
-     * way around a corner. Any other number and the two curves visibly disagree.
-     */
-    val itemShape: Shape = RoundedCornerShape(16.dp)
-
     /**
      * Shorter than Material's 48dp row. These menus are read as a list rather than reached for as
      * separate targets, and the drag that runs down them wants them within one thumb's travel.
      */
-    val itemHeight = 40.dp
+    val itemHeight = 44.dp
+
+    /** How far a row sits in from the card's edge. */
+    val itemInset = 4.dp
+
+    /** A pill: fully rounded on the left and the right. */
+    val itemShape: Shape = RoundedCornerShape(50)
+
+    /**
+     * The row's radius plus the inset, which is the one radius that leaves an even gap all the way
+     * around a corner — and makes a single-row menu a pill of its own.
+     */
+    val shape: Shape = RoundedCornerShape(itemHeight / 2 + itemInset)
 
     /**
      * The film over the blur — black, and the knob for how black: raise the alpha toward `FF` for a
@@ -114,9 +110,6 @@ object AppMenu {
 
     /** The hairline that sets a destructive action apart from the rest. */
     val hairline = Color(0x1AFFFFFF)
-
-    /** What the finger is over, as it runs down the card. */
-    val highlight = Color(0x24FFFFFF)
 
     /** Light on dark, always. */
     val contentColor = Color.White
@@ -154,18 +147,6 @@ private val WindowMargin = 8.dp
 
 /** A touch of dimming, so the card is read as being over the screen rather than in it. */
 private val Scrim = Color(0x40000000)
-
-/**
- * How the highlight travels between rows. A spring rather than a tween: it eases out of the row it
- * is leaving and settles into the next instead of running at one speed between the two, which is
- * what makes a snap read as smooth rather than as abrupt. Critically damped — it arrives and stops,
- * with none of the overshoot that made it look like it was hunting for the row.
- */
-private val SlideSpec =
-    spring<Float>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)
-
-/** The fade in and out, which has no distance to cover and so has no reason to be a spring. */
-private const val FADE_MS = 150
 
 // ---------------------------------------------------------------------------------------------
 // The host
@@ -514,9 +495,7 @@ internal val LocalAppMenuGesture = compositionLocalOf<AppMenuGesture?> { null }
 /**
  * A gesture for one card, wired to the finger that opened it and to the phone's haptics.
  *
- * Both cards use this — the difference between them is only what they draw in response. The shared
- * card slides a bar behind the row ([AppMenuHighlight]); an Apple bubble's card ripples the row
- * itself, which is why the row under the finger is published rather than drawn here.
+ * The row under the finger is published rather than drawn here, so each row can ripple itself.
  */
 @Composable
 internal fun rememberAppMenuGesture(): AppMenuGesture {
@@ -627,8 +606,7 @@ internal fun Modifier.menuRow(row: AppMenuRowState, enabled: Boolean, onClick: (
 
 
 /**
- * Ripples a row from the card's drag rather than from a click of its own — an Apple bubble's menu
- * wants the press drawn on the row, not as a bar sliding behind it.
+ * Ripples a row from the card's drag rather than from a click of its own.
  *
  * The press is placed where the finger actually is, so the ripple grows out from under it instead
  * of from a corner.
@@ -683,7 +661,6 @@ fun AppMenuCard(
     Box(modifier = modifier.clip(AppMenu.shape).menuDrag(gesture)) {
         Box(modifier = Modifier.matchParentSize().chatBackdropBlur(backdrop, AppMenu.shape, AppMenu.blurRadius))
         Box(modifier = Modifier.matchParentSize().background(AppMenu.film))
-        AppMenuHighlight(gesture, modifier = Modifier.matchParentSize())
         CompositionLocalProvider(
             LocalContentColor provides AppMenu.contentColor,
             LocalAppMenuGesture provides gesture,
@@ -712,56 +689,8 @@ fun AppMenuCard(
 }
 
 /**
- * The bar that follows the finger. It is drawn by the card rather than by the rows so that it can
- * travel between them — a highlight owned by a row could only ever appear and disappear.
- */
-@Composable
-private fun AppMenuHighlight(gesture: AppMenuGesture, modifier: Modifier = Modifier) {
-    val pressed = gesture.pressed
-    val target = pressed?.let { gesture.boundsOf(it)?.first }
-
-    // Whether the bar was already showing on the previous composition. A plain field, not snapshot
-    // state: it is written during composition, and state written there invalidates the composable
-    // that wrote it.
-    val showing = remember { BooleanArray(1) }
-    // A finger arriving on the card, as opposed to one moving across it. The bar used to slide in
-    // from wherever the last press had left it, which after a drag off the card was one of its
-    // edges: pressing a row showed the highlight travelling toward it from somewhere else. It now
-    // appears under the finger at once, and only travels between rows the finger drags across.
-    val arriving = target != null && !showing[0]
-    showing[0] = target != null
-
-    // Held where it was last when the press ends, so it fades out there.
-    val top = remember { Animatable(target ?: 0f) }
-    val alpha = remember { Animatable(if (target != null) 1f else 0f) }
-    LaunchedEffect(target) {
-        val to = target ?: return@LaunchedEffect
-        if (arriving) top.snapTo(to) else top.animateTo(to, SlideSpec)
-    }
-    LaunchedEffect(target != null) {
-        // Fades in where the finger lands, and out where it was last.
-        alpha.animateTo(if (target != null) 1f else 0f, tween(FADE_MS))
-    }
-
-    if (alpha.value <= 0f) return
-    // Sized off the card rather than measured with it, so the bar can never be what decides how
-    // wide the card is.
-    Box(modifier = modifier) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(AppMenu.itemHeight)
-                .offset { IntOffset(0, top.value.roundToInt()) }
-                .padding(horizontal = AppMenu.itemInset)
-                .clip(AppMenu.itemShape)
-                .background(AppMenu.highlight.copy(alpha = AppMenu.highlight.alpha * alpha.value)),
-        )
-    }
-}
-
-/**
- * A row on that card. Inset from the card's edge, and without a click of its own: the card's drag
- * gesture owns the press, and [AppMenuHighlight] draws what a ripple used to.
+ * A row on that card: a pill inset from the card's edge, without a click of its own. The card's drag
+ * gesture owns the press, and the ripple is emitted by hand from wherever the finger is.
  *
  * Outside a card — the popup fallback, or a preview — it falls back to being clickable.
  */
@@ -777,6 +706,7 @@ fun AppMenuItem(
 ) {
     val gesture = LocalAppMenuGesture.current
     val row = rememberMenuRow(gesture, enabled, onClick)
+    val interaction = rememberMenuRowRipple(gesture, row)
 
     val content = colors.color(enabled)
     Row(
@@ -784,15 +714,25 @@ fun AppMenuItem(
             .padding(horizontal = AppMenu.itemInset)
             .clip(AppMenu.itemShape)
             .then(
-                if (gesture != null) Modifier.menuRow(row, enabled, onClick)
-                else Modifier.clickable(enabled = enabled, onClick = onClick)
+                // White explicitly: the card sets its own colours rather than the theme's, and an
+                // unspecified ripple would take the app's `onSurface` — dark, on a dark card.
+                if (gesture != null) {
+                    Modifier.menuRow(row, enabled, onClick).indication(interaction, ripple(color = Color.White))
+                } else {
+                    Modifier.clickable(
+                        interactionSource = interaction,
+                        indication = ripple(color = Color.White),
+                        enabled = enabled,
+                        onClick = onClick,
+                    )
+                }
             )
             .fillMaxWidth()
             // Preferred min and max width used during the intrinsic measurement, as Material's own
             // menu rows are.
             .sizeIn(minWidth = 112.dp, maxWidth = AppMenu.maxWidth)
             .height(AppMenu.itemHeight)
-            .padding(horizontal = 12.dp),
+            .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         ProvideTextStyle(MaterialTheme.typography.labelLarge) {
@@ -826,8 +766,6 @@ fun AppMenuDivider(modifier: Modifier = Modifier) {
         color = AppMenu.hairline,
     )
 }
-
-private class FloatHolder(var value: Float = 0f)
 
 /** The film's colour as an opaque one, for the fallback menu that has nothing to blur. */
 private fun Color.overBlack(): Color =

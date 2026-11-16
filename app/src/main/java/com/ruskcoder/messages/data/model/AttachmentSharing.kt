@@ -15,7 +15,7 @@ fun Attachment.fileUri(): String? = when (this) {
     is Attachment.File -> uri
     // A poll has no bytes either: it is a document inside a balloon, sent by its own path — see
     // [IMessageSender.sendPoll] — and never through the file upload this feeds.
-    is Attachment.Location, is Attachment.ContactCard, is Attachment.GameInvite,
+    is Attachment.Location, is Attachment.LocationShare, is Attachment.ContactCard, is Attachment.GameInvite,
     is Attachment.Poll, is Attachment.MediaGroup -> null
 }
 

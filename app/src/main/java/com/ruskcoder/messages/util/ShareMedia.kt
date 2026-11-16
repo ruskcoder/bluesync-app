@@ -10,10 +10,13 @@ import android.net.Uri
 import android.os.Build
 import android.os.PersistableBundle
 import android.provider.MediaStore
+import android.util.Log
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
 import java.io.File
+
+private const val TAG = "ShareMedia"
 
 /**
  * Hands one attachment to another app.
@@ -47,22 +50,29 @@ fun shareMedia(context: Context, uri: String) {
  * The read grant is set on the clip's own description, not on an intent: there is no intent here to
  * hang flags off, and without it the pasting app is handed a uri it is not allowed to open.
  *
- * Returns false when the uri cannot be republished, which is the one case worth telling the user
- * about — a silent copy that put nothing on the clipboard is indistinguishable from a broken paste
- * in whatever app they try next.
+ * Returns false when the picture cannot be read or republished, which is the one case worth telling
+ * the user about — a silent copy that put nothing on the clipboard is indistinguishable from a broken
+ * paste in whatever app they try next.
+ *
+ * Only our own provider's uris can be granted from here. Granting somebody else's throws, which used
+ * to report a failed copy for a gallery picture that had already reached the clipboard.
  */
 fun copyMediaToClipboard(context: Context, uri: String): Boolean {
     val shareable = shareableUri(context, uri) ?: return false
     val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return false
-    val clip = ClipData.newUri(context.contentResolver, "Image", shareable)
-    clip.description.extras = PersistableBundle().apply {
-        putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false)
-    }
     return runCatching {
+        // A clip naming a file that has gone would paste as nothing, so it counts as a failed copy.
+        checkNotNull(context.contentResolver.openInputStream(shareable)) { "no stream" }.close()
+        val clip = ClipData.newUri(context.contentResolver, "Image", shareable)
+        clip.description.extras = PersistableBundle().apply {
+            putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false)
+        }
         clipboard.setPrimaryClip(clip)
-        context.grantUriPermission("android", shareable, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        if (shareable.authority == "${context.packageName}.fileprovider") {
+            context.grantUriPermission("android", shareable, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
         true
-    }.getOrDefault(false)
+    }.onFailure { Log.w(TAG, "could not copy $shareable", it) }.getOrDefault(false)
 }
 
 /**
@@ -204,7 +214,7 @@ private fun shareableUri(context: Context, uri: String): Uri? {
 
 private fun republish(context: Context, path: String): Uri? = runCatching {
     FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", File(path))
-}.getOrNull()
+}.onFailure { Log.w(TAG, "could not republish $path", it) }.getOrNull()
 
 /**
  * Falls back to the wildcard rather than guessing: an intent typed as an image that turns out to be

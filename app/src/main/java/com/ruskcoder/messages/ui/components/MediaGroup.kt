@@ -36,6 +36,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Icon
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.foundation.border
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -188,13 +191,28 @@ fun MediaGroupBubble(group: Attachment.MediaGroup) {
 
 @Composable
 private fun GroupTile(item: Attachment, modifier: Modifier, overflow: Int = 0, radius: Dp = TileRadius) {
+    // Outlined in the bubble's colour with an icon until the picture draws — no grey fill, which
+    // read as a broken photo for as long as it took to arrive, and for good when it never did.
+    val uri = item.mediaUri()
+    var loaded by remember(uri) { mutableStateOf(false) }
+    val tileShape = RoundedCornerShape(radius)
+    val outline = LocalMediaOutline.current
     Box(
-        modifier = modifier.clip(RoundedCornerShape(radius)).background(Color.White.copy(alpha = 0.08f)),
+        modifier = modifier
+            .clip(tileShape)
+            .then(if (loaded) Modifier else Modifier.border(1.5.dp, outline, tileShape)),
         contentAlignment = Alignment.Center,
     ) {
-        val uri = item.mediaUri()
+        if (!loaded) {
+            Icon(
+                if (item is Attachment.Video) Icons.Default.Videocam else Icons.Default.Image,
+                contentDescription = null,
+                tint = outline,
+                modifier = Modifier.size(28.dp),
+            )
+        }
         if (uri.isNotBlank()) {
-            MediaThumbnail(uri, modifier = Modifier.fillMaxSize())
+            MediaThumbnail(uri, modifier = Modifier.fillMaxSize(), onSuccess = { loaded = true })
         }
         if (item is Attachment.Video) PlayBadge()
         if (overflow > 0) {

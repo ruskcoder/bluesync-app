@@ -81,7 +81,7 @@ pub enum JoinedOSConfig {
 }
 
 impl JoinedOSConfig {
-    fn config(&self) -> Arc<dyn OSConfig> {
+    pub(crate) fn config(&self) -> Arc<dyn OSConfig> {
         match self {
             Self::MacOS(conf) => conf.clone(),
             Self::Relay(conf) => conf.clone(),
@@ -680,6 +680,36 @@ pub async fn restore_account(path: String, anisette: &ArcAnisetteClient<DefaultA
     }
 
     Some(Arc::new(Mutex::new(apple_account)))
+}
+
+/// An account picked up from a saved session, rather than from the credential alone.
+pub async fn restore_account_with(path: &str, anisette: &ArcAnisetteClient<DefaultAnisetteProvider>, config: &JoinedOSConfig, conn: &APSConnection, persisted: PersistAccountData) -> anyhow::Result<Arc<Mutex<AppleAccount<DefaultAnisetteProvider>>>> {
+    let dir = PathBuf::from_str(path).unwrap();
+    let account = AppleAccount::new_with_anisette(get_login_config(&dir, config, conn).await, anisette.clone(), Some(persisted), Box::new(|_| {}))?;
+    Ok(Arc::new(Mutex::new(account)))
+}
+
+fn sealing_key() -> Result<AesKeystoreKey, PushError> {
+    Ok(AesKeystoreKey::ensure("findmy:session", 256, KeystoreAccessRules {
+        block_modes: vec![EncryptMode::Gcm],
+        can_encrypt: true,
+        can_decrypt: true,
+        ..Default::default()
+    })?)
+}
+
+/// Read a value written by [write_sealed], or nothing if it is missing or no longer opens.
+pub(crate) fn read_sealed<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Option<T> {
+    let sealed = std::fs::read(path).ok()?;
+    let opened = sealing_key().ok()?.decrypt(&sealed, &EncryptMode::Gcm).ok()?;
+    plist::from_bytes(&opened).ok()
+}
+
+/// Tokens on disk, encrypted under a key this device's keystore holds.
+pub(crate) fn write_sealed<T: serde::Serialize>(path: &std::path::Path, value: &T) -> anyhow::Result<()> {
+    let sealed = sealing_key()?.encrypt(&plist_to_bin(value)?, &mut EncryptMode::Gcm)?;
+    std::fs::write(path, sealed)?;
+    Ok(())
 }
 
 #[frb(sync)]
@@ -2849,6 +2879,9 @@ fn reset_user(path: &str) {
 
     let _ = std::fs::remove_file(dir.join("gsa.plist"));
     let _ = std::fs::remove_file(dir.join("findmy.plist"));
+    let _ = std::fs::remove_file(dir.join("findmy_account.bin"));
+    let _ = std::fs::remove_file(dir.join("findmy_tokens.bin"));
+    let _ = std::fs::remove_file(dir.join("findmy_invites.bin"));
     let _ = std::fs::remove_file(dir.join("facetime.plist"));
     let _ = std::fs::remove_file(dir.join("cloudkit.plist"));
     let _ = std::fs::remove_file(dir.join("keychain.plist"));

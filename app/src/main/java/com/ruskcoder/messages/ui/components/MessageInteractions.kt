@@ -425,7 +425,7 @@ fun MessageInteractions(
                     },
                 )
             }
-            .pointerInput(enabled, longPressOnly) {
+            .pointerInput(enabled, longPressOnly, selecting) {
                 if (!enabled && !longPressOnly) return@pointerInput
                 detectTapGestures(
                     onLongPress = { at ->

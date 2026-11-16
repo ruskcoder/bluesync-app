@@ -48,6 +48,8 @@ import androidx.compose.ui.unit.sp
 import com.ruskcoder.messages.ui.components.bubbles.AppleBubbleShape
 import com.ruskcoder.messages.ui.components.bubbles.BubbleRowInset
 import com.ruskcoder.messages.ui.components.bubbles.useAppleBubbleColors
+import com.ruskcoder.messages.ui.components.bubbles.useAppleGlassFill
+import com.ruskcoder.messages.ui.components.bubbles.useAppleGlassShade
 import kotlin.math.abs
 
 /** The accent WhatsApp/Google use for quoted-reply UI — distinct from the send/bubble green. */
@@ -341,7 +343,13 @@ val QuoteGap = 10.dp
  * it.
  */
 @Composable
-private fun quoteInk(): Color = useAppleBubbleColors(mine = false).background
+private fun quoteInk(): Color {
+    val solid = useAppleBubbleColors(mine = false).background
+    val glass = useAppleGlassFill(mine = false)
+    // Over a photo the received bubble is glass, and the lines tying replies together are drawn in
+    // that same translucent grey rather than in a near-black nothing else on screen is wearing.
+    return if (LocalPhotoWallpaper.current) glass else solid
+}
 
 private val ConnectorStroke = 3.5.dp
 
@@ -404,18 +412,31 @@ fun AppleQuotePreview(
     // you cannot read. The words take the colour that message writes its *own* meta in, which is
     // the conversation's answer to "light grey" and moves with a recoloured chat. Your own quotes
     // stay in the blue they are outlined in, where there is contrast to spare.
-    val label = if (quotedMine) useAppleBubbleColors(mine = true).background else useAppleBubbleColors(mine = false).meta
+    val outlineLabel = if (quotedMine) useAppleBubbleColors(mine = true).background else useAppleBubbleColors(mine = false).meta
     val ink = when {
-        quotedMine -> label
-        onGlass -> label
+        quotedMine -> outlineLabel
+        onGlass -> outlineLabel
         else -> quoteInk()
     }
+    // Over a photo the reference is not hollow: it is the quoted message drawn small, in the same
+    // frosted glass the full-size bubbles are — the way iMessage draws one over a background. The
+    // send bar's own quote stays an outline; it sits on the bar, not on the photo.
+    val filled = LocalPhotoWallpaper.current && !onGlass
+    val glassFill = useAppleGlassFill(quotedMine)
+    val label = if (filled) Color.White else outlineLabel
+    val shape = AppleBubbleShape(quotedMine, showTail = true, maxRadius = QuoteMaxRadius)
     Box(
         modifier = modifier
             .padding(horizontal = BubbleRowInset)
             .then(if (onOutlineLayout == null) Modifier else Modifier.onGloballyPositioned(onOutlineLayout))
             .widthIn(min = QuoteMinWidth, max = QuoteMaxWidth)
-            .border(QuoteStroke, ink, AppleBubbleShape(quotedMine, showTail = true, maxRadius = QuoteMaxRadius))
+            .then(
+                if (filled) {
+                    Modifier.wallpaperGlass(glassFill, shape, shade = useAppleGlassShade(quotedMine))
+                } else {
+                    Modifier.border(QuoteStroke, ink, shape)
+                },
+            )
             .padding(horizontal = QuotePaddingH, vertical = QuotePaddingV),
         contentAlignment = Alignment.Center,
     ) {
@@ -617,6 +638,8 @@ fun DrawScope.drawReplyConnector(
     toShift: Float = 0f,
     /** The received bubble's own colour — see [quoteInk], which the caller reads for us. */
     color: Color,
+    /** Multiplied in under [color] over a photo — see [rememberConnectorShade]. */
+    shade: Color? = null,
 ) {
     val stroke = ConnectorStroke.toPx()
     val gap = ConnectorGap.toPx()
@@ -777,7 +800,10 @@ fun DrawScope.drawReplyConnector(
     // The cover-up is outside it: the bubbles are where they are, not where the line has slid.
     clipPath(covering, clipOp = ClipOp.Difference) {
         translate(left = translateX) {
-            drawPath(path, color = color, style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            val style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            // Over, not multiplied — see [GlassShade] for why a multiply here changed colour.
+            if (shade != null) drawPath(path, color = shade, style = style)
+            drawPath(path, color = color, style = style)
         }
     }
 }
@@ -812,3 +838,10 @@ fun connectorShift(from: ConnectorEnd, to: ConnectorEnd, full: Float, received: 
  */
 @Composable
 fun rememberConnectorInk(): Color = quoteInk()
+
+/**
+ * What a connector multiplies into the photo under it before its ink goes on, so it darkens over
+ * the dark parts of the picture the way the grey bubble does — see [GlassShade]. Null off a photo.
+ */
+@Composable
+fun rememberConnectorShade(): Color? = if (LocalPhotoWallpaper.current) GlassShade else null

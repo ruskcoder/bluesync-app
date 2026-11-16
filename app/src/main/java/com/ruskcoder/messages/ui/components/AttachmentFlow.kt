@@ -19,6 +19,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -212,8 +213,9 @@ fun rememberAttachmentFlow(
 ): AttachmentFlow {
     val context = LocalContext.current
     // Held across the round trip to the camera app, which is a separate process: the contracts
-    // report only whether the capture happened, not where it went.
-    var pendingCapture by remember { mutableStateOf<Uri?>(null) }
+    // report only whether the capture happened, not where it went. Saveable, because this phone can
+    // lose the activity or the whole process while the camera is in front.
+    var pendingCapture by rememberSaveable { mutableStateOf<Uri?>(null) }
     var flow by remember { mutableStateOf<AttachmentFlow?>(null) }
     // The fallback gallery's question, up while it is being asked.
     var askingKind by remember { mutableStateOf(false) }

@@ -72,9 +72,58 @@ Java_com_ruskcoder_messages_transcribe_WhisperNative_closeModel(
     whisper_free(reinterpret_cast<whisper_context *>(handle));
 }
 
-JNIEXPORT jstring JNICALL
-Java_com_ruskcoder_messages_transcribe_WhisperNative_transcribe(
-    JNIEnv *env, jobject, jlong handle, jfloatArray samples, jint threads, jstring language) {
+} // extern "C"
+
+namespace {
+
+/// The words of a finished run, one per line as "startMs<TAB>endMs<TAB>word".
+///
+/// A word starts at a token that begins with a space; the tokens after it, up to the next one that
+/// does, are the rest of it ("don" + "'t", "hello" + ","). Special tokens — timestamps and markers —
+/// sit past the end-of-text token and are skipped. Token times are in hundredths of a second.
+std::string timed_words(whisper_context *context) {
+    const whisper_token eot = whisper_token_eot(context);
+    std::string out;
+    std::string word;
+    int64_t word_start = 0;
+    int64_t word_end = 0;
+    auto flush = [&]() {
+        const std::string clean = trimmed(word);
+        if (!clean.empty()) {
+            out += std::to_string(word_start * 10);
+            out += '\t';
+            out += std::to_string(word_end * 10);
+            out += '\t';
+            out += clean;
+            out += '\n';
+        }
+        word.clear();
+    };
+    const int segments = whisper_full_n_segments(context);
+    for (int i = 0; i < segments; ++i) {
+        const int tokens = whisper_full_n_tokens(context, i);
+        for (int j = 0; j < tokens; ++j) {
+            const whisper_token_data data = whisper_full_get_token_data(context, i, j);
+            if (data.id >= eot) continue;
+            const char *piece = whisper_full_get_token_text(context, i, j);
+            if (piece == nullptr || piece[0] == '\0') continue;
+            if (piece[0] == ' ' || word.empty()) {
+                flush();
+                word_start = data.t0;
+            }
+            word += piece;
+            word_end = data.t1;
+        }
+        // A segment always ends a word.
+        flush();
+    }
+    return out;
+}
+
+/// One run of the model over [samples]: the plain text, or with [timed] the words and their times
+/// (see [timed_words]). Null when the run failed.
+jstring run_transcription(
+    JNIEnv *env, jlong handle, jfloatArray samples, jint threads, jstring language, bool timed) {
 
     if (handle == 0) return nullptr;
     auto *context = reinterpret_cast<whisper_context *>(handle);
@@ -97,6 +146,8 @@ Java_com_ruskcoder_messages_transcribe_WhisperNative_transcribe(
     // thresholds that suppress most of it on short clips.
     params.suppress_blank = true;
     params.no_speech_thold = 0.6f;
+    // Per-token times, which the words are put together from. Only asked for when wanted.
+    params.token_timestamps = timed;
 
     const char *lang = nullptr;
     if (language != nullptr) {
@@ -105,7 +156,12 @@ Java_com_ruskcoder_messages_transcribe_WhisperNative_transcribe(
     }
 
     std::string text;
-    if (whisper_full(context, params, audio, count) == 0) {
+    if (whisper_full(context, params, audio, count) == 0 && timed) {
+        text = timed_words(context);
+        env->ReleaseFloatArrayElements(samples, audio, JNI_ABORT);
+        if (lang != nullptr) env->ReleaseStringUTFChars(language, lang);
+        return env->NewStringUTF(text.c_str());
+    } else if (!timed && whisper_full(context, params, audio, count) == 0) {
         const int segments = whisper_full_n_segments(context);
         for (int i = 0; i < segments; ++i) {
             const char *segment = whisper_full_get_segment_text(context, i);
@@ -124,6 +180,22 @@ Java_com_ruskcoder_messages_transcribe_WhisperNative_transcribe(
     if (lang != nullptr) env->ReleaseStringUTFChars(language, lang);
 
     return env->NewStringUTF(trimmed(text).c_str());
+}
+
+} // namespace
+
+extern "C" {
+
+JNIEXPORT jstring JNICALL
+Java_com_ruskcoder_messages_transcribe_WhisperNative_transcribe(
+    JNIEnv *env, jobject, jlong handle, jfloatArray samples, jint threads, jstring language) {
+    return run_transcription(env, handle, samples, threads, language, false);
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_ruskcoder_messages_transcribe_WhisperNative_transcribeWords(
+    JNIEnv *env, jobject, jlong handle, jfloatArray samples, jint threads, jstring language) {
+    return run_transcription(env, handle, samples, threads, language, true);
 }
 
 } // extern "C"

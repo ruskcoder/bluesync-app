@@ -286,9 +286,9 @@ class IMessageSender(
                 // sends as plain text — see [fetchLinkPreview].
                 val link = fetchLinkPreview(pending.id, body)
                 // Once, unless it fails before it could have been tried — see
-                // [retryingQuickFailures]. A real timeout is the end of this attempt, and the next
-                // is the person's to ask for — see [wireGuidFor], which is what keeps that next one
-                // from being a copy.
+                // [retryingQuickFailures]. A real failure goes to [failOrQueue], which hands it to
+                // the outbox for a background retry under the same GUID — see [wireGuidFor], which
+                // is what keeps that next one from being a copy.
                 val guid = retryingQuickFailures("text") {
                     service.session().sendText(
                         OutgoingText(
@@ -469,6 +469,7 @@ class IMessageSender(
                     chats.markSendFailed(pendingId, "Could not read the file")
                     return@track
                 }
+                keepSentCopy(context, pendingId, attachment, staged.path)
 
                 keepTrying("attachment", wireGuid = wireGuidFor(pendingId)) {
                     val guid = service.session().sendText(
@@ -489,19 +490,46 @@ class IMessageSender(
                     )
                     chats.markSent(pendingId, guid)
                 }
-                // Once it has gone, and outside the retries: a save that failed is not a send that
-                // failed, and must not send the picture again.
-                if (autoSaveMedia() && (attachment is Attachment.Image || attachment is Attachment.Video)) {
-                    val saved = attachment.fileUri()?.takeIf { it.isNotBlank() } ?: uri?.toString()
-                    if (saved != null) {
-                        withContext(Dispatchers.IO) { runCatching { saveAttachmentToDevice(context, saved) } }
-                    }
-                }
+                // No auto-save here. What you send came off this phone already, and saving it again
+                // put a second copy of every photo you sent into your gallery.
             } finally {
                 transfers.finish(pendingId)
                 AttachmentStaging.prune(context)
             }
         }
+    }
+
+    /**
+     * Gives a sent photo, video or file a copy of its own, and points the bubble at that copy.
+     *
+     * The row starts out pointing at whatever was picked: a photo picker `content://` link, which
+     * stops resolving once the process that was granted it is gone, or a file in the outbox, which
+     * [AttachmentStaging.prune] clears after a day. Both left sent pictures as empty grey tiles. The
+     * copy goes where received attachments are kept, so a sent one lives exactly as long as a
+     * received one.
+     */
+    private suspend fun keepSentCopy(context: Context, rowId: String, attachment: Attachment, stagedPath: String) {
+        if (attachment !is Attachment.Image && attachment !is Attachment.Video && attachment !is Attachment.File) return
+        val kept = withContext(Dispatchers.IO) {
+            runCatching {
+                val source = File(stagedPath)
+                val dir = File(context.filesDir, "imessage/attachments").apply { mkdirs() }
+                val leaf = source.name.substringAfter('-').replace(Regex("[^A-Za-z0-9._-]"), "_").takeLast(96)
+                    .ifBlank { "attachment" }
+                val target = File(dir, "$rowId-$leaf")
+                if (!target.exists() || target.length() == 0L) source.copyTo(target, overwrite = true)
+                target
+            }.onFailure { Log.w(TAG, "could not keep a copy of $stagedPath", it) }.getOrNull()
+        } ?: return
+        val uri = kept.toUri().toString()
+        if (attachment.fileUri() == uri) return
+        val updated = when (attachment) {
+            is Attachment.Image -> attachment.copy(uri = uri)
+            is Attachment.Video -> attachment.copy(uri = uri)
+            is Attachment.File -> attachment.copy(uri = uri)
+            else -> return
+        }
+        chats.setAttachmentPayload(rowId, updated)
     }
 
     /**
@@ -1083,15 +1111,14 @@ class IMessageSender(
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 block()
-            } catch (e: SendTimedOut) {
-                // Given up on rather than tried again — see [keepTrying]. The row says so, and the
-                // next attempt is the person's to make.
-                Log.w(TAG, "send timed out; leaving it failed", e)
-                chats.markSendFailed(
-                    messageId,
-                    e.message?.takeIf { it.isNotBlank() } ?: SEND_FAILED,
-                    wireGuid = e.wireGuid,
-                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Out of attempts in this process, or refused outright. A refusal worth asking again
+                // goes to the outbox, which tries again in the background under the same GUID; the
+                // rest is written on the bubble — see [failOrQueue].
+                Log.w(TAG, "send of $messageId failed", e)
+                failOrQueue(messageId, e)
             }
         }
         sending[messageId]?.cancel()
@@ -1101,34 +1128,26 @@ class IMessageSender(
     }
 
     /**
-     * Attempts [send] until it works, or until somebody cancels the send.
+     * Attempts [send] a few times in this process, backing off between goes.
      *
-     * There is no attempt limit and no deadline, which is the point. A video going out over bad
-     * coverage can take several minutes and can fail several times on the way — every layer under
-     * this has its own patience and eventually runs out of it — and the old behaviour was to write
-     * "Not Delivered" on the bubble at the first refusal and make the whole upload the user's
-     * problem again. Now the row simply stays on its way, and the way out is the same one it is for
-     * a message you have changed your mind about: hold it down and unsend it.
+     * A video going out over bad coverage can fail several times on the way, and every layer under
+     * this has its own patience, so a failure here is first answered by simply trying again. A
+     * timeout is treated like any other failure: every attempt goes out under the same GUID (see
+     * [wireGuidFor]), so one whose answer was lost rather than the send itself is the same message
+     * to the recipient, not a second copy.
      *
-     * The risk this accepts is a duplicate: a send whose acknowledgement was lost, rather than the
-     * send itself, gets made twice. That is the same trade a retry button has always made, taken
-     * automatically — and against the alternative, which is a message that certainly never arrived.
-     *
-     * Except a timeout. That is the one failure that most often means the message *did* arrive and
-     * only the answer went missing, so trying again is exactly how it arrived twice. A timeout ends
-     * the send and leaves the row failed; [track] writes that on it, and "Try again" goes out under
-     * the same GUID — see [wireGuidFor].
+     * After [IN_PROCESS_ATTEMPTS] the failure is thrown, and [track] hands the row to the outbox,
+     * which keeps trying in the background with a longer backoff, surviving the app being closed.
+     * A refusal that would come back the same however often it is asked is thrown at once.
      */
     private suspend fun keepTrying(
         what: String,
-        /** The GUID the send goes out under, where the app chose it — kept on the row if it times out. */
+        /** The GUID the send goes out under, where the app chose it. Kept for the log. */
         wireGuid: String? = null,
         send: suspend () -> Unit,
     ) {
         var attempt = 0
-        var quickRetries = 0
         while (true) {
-            val started = SystemClock.elapsedRealtime()
             try {
                 send()
                 return
@@ -1137,19 +1156,12 @@ class IMessageSender(
                 // whoever cancelled this is deleting it.
                 throw e
             } catch (e: Exception) {
-                if (e.isSendTimeout()) {
-                    // A "timeout" that came back at once waited for nothing — see [retryingQuickFailures].
-                    val quick = SystemClock.elapsedRealtime() - started < QUICK_FAILURE_MS
-                    if (!quick || quickRetries >= QUICK_RETRIES) throw SendTimedOut(e, wireGuid)
-                    quickRetries++
-                    Log.w(TAG, "$what send failed at once, retry $quickRetries of $QUICK_RETRIES", e)
-                    delay(QUICK_RETRY_WAIT_MS * quickRetries)
-                    continue
-                }
-                val wait = RETRY_BACKOFF_MS shl attempt.coerceAtMost(RETRY_BACKOFF_STEPS)
-                Log.w(TAG, "$what send failed, trying again in ${wait}ms", e)
+                if (!OutboxRetry.isRetryable(e) || attempt >= IN_PROCESS_ATTEMPTS) throw e
+                val wait = (RETRY_BACKOFF_MS shl attempt.coerceAtMost(RETRY_BACKOFF_STEPS))
+                    .coerceAtMost(RETRY_BACKOFF_CEILING_MS)
                 attempt++
-                delay(wait.coerceAtMost(RETRY_BACKOFF_CEILING_MS))
+                Log.w(TAG, "$what send ${wireGuid.orEmpty()} failed, try $attempt of $IN_PROCESS_ATTEMPTS in ${wait}ms", e)
+                delay(wait)
             }
         }
     }
@@ -1213,6 +1225,7 @@ class IMessageSender(
             // Marked before anything is attempted, so the bubble drops its failure badge the
             // instant the button is pressed rather than when the second attempt comes back.
             chats.markSendRetrying(messageId)
+            outbox?.forget(messageId)
             resend(context, row)
         }
     }
@@ -1220,17 +1233,17 @@ class IMessageSender(
     /**
      * Puts back on the wire every send the app lost track of, and gives recent failures one more go.
      *
-     * Run each time the connection comes up (see `ConnectionMonitor`). Two kinds of message are
+     * Run each time the connection comes up (see `ConnectionMonitor`) and by [OutboxWorker]. Two kinds of message are
      * waiting for that moment:
      *
      *  - **Interrupted**: a row written, with no delivery state and no failure on it. The process
      *    died while it was going out, or it was composed with no connection and deliberately left
      *    queued (see [failOrQueue]). Nothing else will ever send it. Rows younger than a few seconds
      *    are left alone, as are any this process is still sending — those are still on their way.
-     *  - **Recently failed**: one automatic retry each, per process, for failures in the last few
-     *    hours. A failure while the connection was flapping is the common case, and the retry goes
-     *    out under the same guid as the first attempt, so if that one did arrive after all the
-     *    receiving phone recognises this as the same message rather than a second copy.
+     *  - **Queued for retry**: a send that failed in a way worth trying again is left in the same
+     *    state and recorded in the [outbox], whose background job calls this too. A failure written
+     *    on the bubble is final (out of attempts, or refused outright) and is only sent again by
+     *    "Try again".
      */
     suspend fun resumeInterruptedSends(context: Context) = resumeMutex.withLock {
         val now = System.currentTimeMillis()
@@ -1238,13 +1251,6 @@ class IMessageSender(
             .filter { !sending.containsKey(it.id) && it.id !in sendingText && now - it.createdAt >= RESUME_GRACE_MS }
             .forEach { row ->
                 Log.i(TAG, "resuming send ${row.id}, which never finished")
-                resend(context, row)
-            }
-        chats.recentFailedSends(now - AUTO_RETRY_WINDOW_MS)
-            .filter { !sending.containsKey(it.id) && it.id !in sendingText && canRetrySend(it.kind) && autoRetried.add(it.id) }
-            .forEach { row ->
-                Log.i(TAG, "retrying failed send ${row.id} once, now that the connection is back")
-                chats.markSendRetrying(row.id)
                 resend(context, row)
             }
     }
@@ -1258,13 +1264,27 @@ class IMessageSender(
      * notice and retry by hand. With a connection, the refusal is real and is written on the bubble.
      */
     private suspend fun failOrQueue(messageId: String, error: Exception) {
+        val outbox = outbox
         if (service.state.value !is IMessageService.State.Connected) {
             Log.i(TAG, "no connection; $messageId stays queued until there is one")
+            outbox?.queue(messageId)
             return
         }
+        val retryable = OutboxRetry.isRetryable(error)
+        if (outbox != null && retryable) {
+            val attempts = outbox.recordFailure(messageId)
+            if (attempts < OutboxRetry.MAX_ATTEMPTS) {
+                Log.i(TAG, "$messageId failed (attempt $attempts of ${OutboxRetry.MAX_ATTEMPTS}); retrying in the background")
+                outbox.queue(messageId)
+                return
+            }
+        }
+        outbox?.forget(messageId)
         chats.markSendFailed(
             messageId,
-            error.message?.takeIf { it.isNotBlank() } ?: SEND_FAILED,
+            // A transient error that ran out of attempts says so plainly; the wording of the last
+            // one ("Send timeout; try again") is not the reason it failed.
+            if (retryable) SEND_FAILED else error.message?.takeIf { it.isNotBlank() } ?: SEND_FAILED,
             wireGuid = wireGuidFor(messageId),
         )
     }
@@ -1299,7 +1319,12 @@ class IMessageSender(
                     // uploads; resending one here has no file behind it. Leave those rows alone.
                     val fileBacked = attachment is Attachment.Image || attachment is Attachment.Video ||
                         attachment is Attachment.File || attachment is Attachment.ContactCard
-                    if (!fileBacked) return
+                    if (!fileBacked) {
+                        // Nothing to send it from again; say so rather than leave it on its way.
+                        outbox?.forget(messageId)
+                        chats.markSendFailed(messageId, SEND_FAILED)
+                        return
+                    }
                     pushAttachment(
                         context = context,
                         target = target,
@@ -1345,6 +1370,9 @@ class IMessageSender(
             }
         }
     }
+
+    /** Persisted retries for sends that failed — see [OutboxRetry]. Null in a build or test without one. */
+    var outbox: OutboxRetry? = null
 
     /** Whether a photo or video is saved to the phone once it has been sent — see [Settings.autoSaveMedia]. */
     var autoSaveMedia: () -> Boolean = { false }
@@ -1622,9 +1650,16 @@ class IMessageSender(
         }
     }
 
-    fun edit(chatId: String, messageId: String, newText: String) {
+    /**
+     * Rewrites one of our messages. [onFailure] is told when the edit did not go out, so a screen
+     * already showing the new words can put the old ones back.
+     */
+    fun edit(chatId: String, messageId: String, newText: String, onFailure: () -> Unit = {}) {
         val body = newText.trim()
-        if (body.isEmpty()) return
+        if (body.isEmpty()) {
+            onFailure()
+            return
+        }
 
         scope.launch {
             val target = chats.imessageTarget(chatId)
@@ -1632,10 +1667,17 @@ class IMessageSender(
                 chats.editMessage(chatId, messageId, body)
                 return@launch
             }
-            val messageTarget = chats.imessageMessageTarget(messageId) ?: return@launch
+            val messageTarget = chats.imessageMessageTarget(messageId)
+            if (messageTarget == null) {
+                onFailure()
+                return@launch
+            }
             runCatching { service.session().editMessage(target.toCore(), messageTarget.guid, messageTarget.part.toULong(), body) }
                 .onSuccess { chats.editMessage(chatId, messageId, body) }
-                .onFailure { Log.w(TAG, "edit failed", it) }
+                .onFailure {
+                    Log.w(TAG, "edit failed", it)
+                    onFailure()
+                }
         }
     }
 
@@ -1883,9 +1925,6 @@ class IMessageSender(
     /** Text sends out on the wire right now — not in [sending], which is only for cancellable uploads. */
     private val sendingText: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
-    /** Failures already given their one automatic retry in this process. */
-    private val autoRetried: MutableSet<String> = ConcurrentHashMap.newKeySet()
-
     /** Two connections coming up in quick succession are one catch-up, not two sends of each row. */
     private val resumeMutex = Mutex()
 
@@ -1921,8 +1960,8 @@ class IMessageSender(
         /** The longest a message waits for its link card before going without one. */
         const val LINK_PREVIEW_TIMEOUT_MS = 5_000L
 
-        /** How far back a failure still earns its one automatic retry when the connection returns. */
-        const val AUTO_RETRY_WINDOW_MS = 6L * 60 * 60 * 1000
+        /** Goes an upload gets in this process before it is handed to the outbox. */
+        const val IN_PROCESS_ATTEMPTS = 4
     }
 }
 
@@ -1955,13 +1994,5 @@ private fun TextRun.toSpec(): TextRunSpec = TextRunSpec(
     effect = format.effect?.appleId?.toUInt(),
 )
 
-/** A send that timed out, which is given up on rather than attempted again — see [IMessageSender]. */
-private class SendTimedOut(cause: Throwable, val wireGuid: String?) : Exception(cause.message, cause)
-
-/** Whether a send failed by timing out: the push connection not answering, rather than a refusal. */
-private fun Throwable.isSendTimeout(): Boolean = generateSequence(this) { it.cause }.any { cause ->
-    val text = cause.message.orEmpty()
-    text.contains("timeout", ignoreCase = true) || text.contains("timed out", ignoreCase = true)
-}
 
 

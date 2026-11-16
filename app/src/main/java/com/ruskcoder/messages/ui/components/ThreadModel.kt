@@ -99,6 +99,15 @@ internal data class ThreadRow(
      */
     val forcedTail: Boolean = false,
     /**
+     * The message in this one's run that wears the sender's face, for a received message in a group.
+     *
+     * A run shows its face once, at its foot, and a connector to or from any message in the run
+     * leaves from that face. It used to give each linked message a face of its own, so a run with
+     * two answers in it drew the same person twice down one column with the line broken between
+     * them. Null on your own messages and in a one-to-one, which have no faces.
+     */
+    val runFace: String? = null,
+    /**
      * Whether the message this one quotes is the one immediately above it, with nothing between.
      *
      * Worked out here because this is the only place that can see both messages *and* whether a
@@ -181,6 +190,8 @@ internal class ThreadModel(
     val heldReadId: String? = null,
     val forcedTails: Set<String>,
     val forcedAvatars: Set<String>,
+    /** Each received group message's [ThreadRow.runFace], by message id. */
+    val runFaces: Map<String, String> = emptyMap(),
     /** The stickers laid on each message, by the id of the bubble they are drawn on, oldest first. */
     val stickers: Map<String, List<PlacedSticker>> = emptyMap(),
 )
@@ -437,13 +448,49 @@ internal fun buildThreadModel(inputs: ThreadInputs): ThreadModel {
             }
         }
 
+        // Run flags, worked out once: the face each received run wears depends on where it ends.
+        val flags = messages.indices.map { runFlagsFor(messages, it, firstUnreadId, threadEnds) }
+
+        // Whether a message draws a reference to someone else's message above itself — an outline
+        // with that person's face beside it, standing in the avatar column. A line running down
+        // the column cannot pass it without being drawn straight through that face.
+        fun blocksColumn(message: Message): Boolean =
+            showsOutline(message) && message.replyTo()?.mine != true
+
+        // The message wearing the face for each part of a received group run: the run's foot, or —
+        // where a reference further down the run stands in the column — the last message above that
+        // reference, so a line leaving the upper part stops there instead of crossing it. Walked
+        // newest-first so every message picks up the face below it.
+        val runFaces = buildMap {
+            var face: String? = null
+            for (i in messages.indices.reversed()) {
+                val message = messages[i]
+                if (memberOf(message) == null) {
+                    face = null
+                    continue
+                }
+                val next = messages.getOrNull(i + 1)
+                if (flags[i].second || (next != null && blocksColumn(next))) face = message.id
+                face?.let { put(message.id, it) }
+            }
+        }
+
         // Each message's endpoint, worked out once. Every row asks for it three times below.
-        val targets = messages.associate { message ->
+        val rawTargets = messages.associate { message ->
             message.id to (if (message.id in absorbedIds) null else targetFor(message))
         }
-        // Every message that is one end of a line the conversation actually draws. Collected up
-        // front because a message cannot answer "does anything point at me" on its own — and only
-        // over the lines that survive [absorbed], so a chain contributes one face and not one each.
+        // Two messages in one run that answer the same thing now draw the very same line: both
+        // leave from the run's one face. Only the newest keeps it, so a translucent line is not
+        // laid over itself and darkened where the two coincide.
+        val sharedLines = buildSet {
+            val seen = HashSet<Pair<String, Pair<String, Boolean>>>()
+            for (message in messages.asReversed()) {
+                val face = runFaces[message.id] ?: continue
+                val target = rawTargets[message.id] ?: continue
+                if (!seen.add(face to target)) add(message.id)
+            }
+        }
+        val targets = rawTargets.mapValues { (id, target) -> target.takeIf { id !in sharedLines } }
         // The messages a line actually lands on from below — real bubbles, not the outlines that
         // stand in for them. These are the ones that stop being mid-run: a connector leaves from a
         // tail, and needs room under it to do so.
@@ -453,12 +500,11 @@ internal fun buildThreadModel(inputs: ThreadInputs): ThreadModel {
                 if (!viaOutline) add(target)
             }
         }
-        // Both ends of every line that survives [absorbedIds]: the replies that draw one, and —
-        // from [pointedAt] — the bubbles they land on. An outline is drawn by the row it belongs to
-        // and needs no face of its own, which is why it is not in either set.
-        val linked = pointedAt + messages.filter { targets[it.id] != null }.map { it.id }
+        // Faces some drawn line actually leaves from. A face that isn't the foot of its run is only
+        // drawn when one does — a reference cutting a run in two needs no extra face otherwise.
+        val facesInUse = (pointedAt + targets.filterValues { it != null }.keys).mapNotNullTo(HashSet()) { runFaces[it] }
         messages.mapIndexed { index, message ->
-            val (first, last) = runFlagsFor(messages, index, firstUnreadId, threadEnds)
+            val (first, last) = flags[index]
             val sender = memberOf(message)
             ThreadRow(
                 message,
@@ -468,12 +514,14 @@ internal fun buildThreadModel(inputs: ThreadInputs): ThreadModel {
                 quotedSender = message.replyTo()?.id?.let { byId[it] }?.let(::memberOf),
                 connectorTarget = targets[message.id]?.first,
                 targetIsOutline = targets[message.id]?.second == true,
-                // A face for either end of a drawn link, tail or no tail — the line has to leave
-                // from somewhere, and mid-run there is otherwise nothing there.
-                forcedAvatar = sender != null && message.id in linked,
-                // And a tail on the end a line comes *out* of, where the run did not already give
-                // it one. Costs the gap under it too, which is the point.
-                forcedTail = !last && message.id in pointedAt,
+                // Only where a reference splits the run and a line leaves the part above it — see
+                // [ThreadRow.runFace]. Otherwise a run shows one face, at its foot.
+                forcedAvatar = sender != null && !last && runFaces[message.id] == message.id && message.id in facesInUse,
+                // A tail on the end a line comes *out* of, where the run did not already give it
+                // one. Costs the gap under it too, which is the point. Not for a received message
+                // in a group, whose line leaves from the run's face rather than from its bubble.
+                forcedTail = !last && sender == null && message.id in pointedAt,
+                runFace = runFaces[message.id],
                 quoteAdjacent = quoteAdjacentFor(messages, index, firstUnreadId),
                 // Shown only where an answer of this message's is out of sight, and counting the
                 // whole thread when it is.
@@ -503,6 +551,7 @@ internal fun buildThreadModel(inputs: ThreadInputs): ThreadModel {
         heldReadId = heldReadReceipt(messages),
         forcedTails = rows.filter { it.forcedTail }.mapTo(HashSet()) { it.message.id },
         forcedAvatars = rows.filter { it.forcedAvatar }.mapTo(HashSet()) { it.message.id },
+        runFaces = rows.mapNotNull { row -> row.runFace?.let { row.message.id to it } }.toMap(),
         stickers = stickers,
     )
 }

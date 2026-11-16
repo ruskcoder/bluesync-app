@@ -8,6 +8,10 @@
     <files-path
         name="imessage_attachments"
         path="imessage/attachments/" />
+    <!-- Pictures you sent: their rows point here, so copying or sharing one needs this root too. -->
+    <files-path
+        name="imessage_outbox"
+        path="imessage/outbox/" />
     <cache-path
         name="staged_attachments"
         path="." />

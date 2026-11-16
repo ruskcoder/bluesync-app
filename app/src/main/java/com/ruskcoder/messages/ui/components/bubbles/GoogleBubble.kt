@@ -43,6 +43,14 @@ import com.ruskcoder.messages.ui.components.GoogleReplyQuote
 import com.ruskcoder.messages.ui.components.VoiceMessage
 import com.ruskcoder.messages.ui.components.isFlushMedia
 import com.ruskcoder.messages.ui.components.isBareMedia
+import com.ruskcoder.messages.ui.components.isMaskedMedia
+import com.ruskcoder.messages.ui.components.bleed
+import com.ruskcoder.messages.ui.components.BubbleContentInset
+import com.ruskcoder.messages.ui.components.LocalBubbleInset
+import com.ruskcoder.messages.ui.components.LocalMediaMask
+import com.ruskcoder.messages.ui.components.LocalLinkPreview
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.foundation.layout.Box
 import com.ruskcoder.messages.ui.theme.LocalChatTheme
 import com.ruskcoder.messages.ui.theme.LocalSettings
 import com.ruskcoder.messages.util.toComposeColor
@@ -138,6 +146,9 @@ fun GoogleBubble(
         RoundedCornerShape(topEnd = topEndRadius, bottomEnd = LargeRadius, topStart = topStartRadius, bottomStart = mergedBottom)
     }
 
+    // Media inside the bubble, and a link's card, run to its edges with the bubble as their mask.
+    val masked = !flush && isMaskedMedia(attachment)
+    val linkCard = attachment == null && audio == null && LocalLinkPreview.current?.isUseful == true
     val revealShift = LocalRevealShift.current
     val body: @Composable () -> Unit = {
         Column(
@@ -166,7 +177,7 @@ fun GoogleBubble(
                 // it, which is fine for text inset from every edge and wrong for the quote band:
                 // that reaches the bubble's own top edge, and unclipped its square corners sat
                 // outside the two rounded ones underneath. Only where there is a band to clip.
-                .then(if (replyTo != null) Modifier.clip(shape) else Modifier)
+                .then(if (replyTo != null || masked || linkCard) Modifier.clip(shape) else Modifier)
                 // Reported outside the bubble's own padding, so callers get the bubble's width
                 // rather than its text's.
                 .onGloballyPositioned { onBubbleLayout?.invoke(it) },
@@ -197,15 +208,28 @@ fun GoogleBubble(
                             audio.onTranscribe,
                             audio.onPlay,
                         )
-                    attachment != null -> AttachmentContent(attachment, colors, flush = flush)
-                    else -> BubbleText(
-                        rememberMentionText(text, mentionNames, mentionAccent(mine, colors.text)),
-                        color = colors.text,
-                        fontSize = (15 * scale).sp,
-                        lineHeight = (20 * scale).sp,
-                        selectable = selectable,
-                        runs = runs,
-                    )
+                    attachment != null && flush -> CompositionLocalProvider(LocalMediaMask provides shape) {
+                        AttachmentContent(attachment, colors, flush = true)
+                    }
+                    // Up to the sides and the bottom; the top too unless a quote band is above it.
+                    attachment != null && masked -> Box(
+                        modifier = Modifier.bleed(14.dp, 14.dp, if (replyTo != null) 0.dp else 10.dp, 10.dp),
+                    ) {
+                        AttachmentContent(attachment, colors, masked = true)
+                    }
+                    attachment != null -> AttachmentContent(attachment, colors)
+                    else -> CompositionLocalProvider(
+                        LocalBubbleInset provides if (linkCard) BubbleContentInset(14.dp, 10.dp, 10.dp) else null,
+                    ) {
+                        BubbleText(
+                            rememberMentionText(text, mentionNames, mentionAccent(mine, colors.text)),
+                            color = colors.text,
+                            fontSize = (15 * scale).sp,
+                            lineHeight = (20 * scale).sp,
+                            selectable = selectable,
+                            runs = runs,
+                        )
+                    }
                 }
             }
         }

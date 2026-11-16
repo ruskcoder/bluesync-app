@@ -412,6 +412,11 @@ fun MessagesNavGraph(container: AppContainer, navController: NavHostController =
                     onBack = navController::popBackStack,
                 )
                 "help" -> HelpScreen(onBack = navController::popBackStack)
+                "findmy" -> com.ruskcoder.messages.ui.screens.settings.FindMyScreen(
+                    imessageService = container.imessageService,
+                    contactsRepository = container.contactsRepository,
+                    onBack = navController::popBackStack,
+                )
                 "connection" -> com.ruskcoder.messages.ui.screens.settings.ConnectionScreen(
                     monitor = container.connectionMonitor,
                     onReconnect = {

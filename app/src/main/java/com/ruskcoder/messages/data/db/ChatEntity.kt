@@ -143,6 +143,14 @@ data class ChatEntity(
     @ColumnInfo(name = "shared_wallpaper_version", defaultValue = "0") val sharedWallpaperVersion: Long = 0,
     /** The app's own wallpaper here, even though the conversation has a shared one. */
     @ColumnInfo(name = "wallpaper_off", defaultValue = "0") val wallpaperOff: Boolean = false,
+    /**
+     * The MMCS token of the last shared background Apple announced, kept after the download.
+     *
+     * Written before the picture is fetched, so a download that fails (offline, MMCS hiccup)
+     * leaves something to fetch again from the wallpaper row instead of forgetting the
+     * background ever existed. Null when nothing has been announced, or it was taken off.
+     */
+    @ColumnInfo(name = "shared_wallpaper_token") val sharedWallpaperToken: String? = null,
 )
 
 const val OVERRIDE_OFF = 0

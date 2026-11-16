@@ -62,7 +62,13 @@ class AttachmentDownloads(
      * at nothing. A failed download used to be indistinguishable from a document, which is how a
      * photo whose fetch lost the network became a file called `____.png` for good.
      */
-    suspend fun fetch(messageId: String, info: AttachmentInfo, caption: String?): Attachment? {
+    suspend fun fetch(
+        messageId: String,
+        info: AttachmentInfo,
+        caption: String?,
+        /** False for our own messages arriving from another of our devices: we already have those. */
+        autoSave: Boolean = true,
+    ): Attachment? {
         val safeName = safeName(info.name)
         val root = directory().canonicalFile
         val target = File(root, "$messageId-$safeName").canonicalFile
@@ -74,7 +80,9 @@ class AttachmentDownloads(
             download(info.token, target)
             describe(info, target, caption).also { saved ->
                 // Only on the download itself: a file already here was saved, or not, when it came.
-                if (autoSaveMedia() && (saved is Attachment.Image || saved is Attachment.Video)) {
+                // A Genmoji is a glyph in the conversation, not a photo: only saved on request.
+                val isGenmoji = saved is Attachment.Image && (saved.genmoji != null || info.genmoji != null)
+                if (autoSave && autoSaveMedia() && !isGenmoji && (saved is Attachment.Image || saved is Attachment.Video)) {
                     withContext(Dispatchers.IO) {
                         runCatching { saveAttachmentToDevice(context, target.toUri().toString()) }
                     }

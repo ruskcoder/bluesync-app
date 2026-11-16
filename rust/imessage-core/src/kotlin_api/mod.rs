@@ -12,6 +12,7 @@
 
 mod backup;
 mod facetime;
+mod findmy;
 mod hardware;
 mod messaging;
 mod phone;
@@ -19,6 +20,7 @@ mod session;
 
 pub use backup::*;
 pub use facetime::*;
+pub use findmy::*;
 pub use hardware::*;
 pub use messaging::*;
 pub use session::*;
@@ -36,6 +38,8 @@ pub enum ImError {
     NeedsHardware,
     /// Signed in, but IDS registration has not completed — send the user back to setup.
     NotRegistered,
+    /// Apple wants a 2FA code before Find My can sign in — the page asks for one.
+    FindMyNeedsCode,
 }
 
 impl std::fmt::Display for ImError {
@@ -44,6 +48,7 @@ impl std::fmt::Display for ImError {
             Self::Failed { reason } => write!(f, "{reason}"),
             Self::NeedsHardware => write!(f, "No hardware identity is configured"),
             Self::NotRegistered => write!(f, "Not registered with iMessage"),
+            Self::FindMyNeedsCode => write!(f, "Apple wants a verification code"),
         }
     }
 }

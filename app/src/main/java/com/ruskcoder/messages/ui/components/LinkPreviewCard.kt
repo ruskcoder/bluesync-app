@@ -43,12 +43,18 @@ val LocalLinkPreview = compositionLocalOf<LinkPreview?> { null }
  * bubble it sits in whichever style and theme the conversation is in.
  */
 @Composable
-fun LinkPreviewCard(preview: LinkPreview, textColor: Color, modifier: Modifier = Modifier) {
+fun LinkPreviewCard(
+    preview: LinkPreview,
+    textColor: Color,
+    modifier: Modifier = Modifier,
+    /** Laid out to its bubble's edges, which clip it — so it rounds nothing of its own. */
+    bled: Boolean = false,
+) {
     val context = LocalContext.current
     Column(
         modifier = modifier
-            .widthIn(min = 200.dp, max = 280.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .widthIn(min = 200.dp, max = if (bled) 320.dp else 280.dp)
+            .then(if (bled) Modifier else Modifier.clip(RoundedCornerShape(12.dp)))
             .background(textColor.copy(alpha = 0.10f))
             .clickable {
                 runCatching {

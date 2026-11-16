@@ -12,6 +12,7 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.Person
 import androidx.core.app.ServiceCompat
@@ -90,7 +91,19 @@ class CallService : Service() {
 
     private fun promote(state: CallUiState?) {
         val notification = buildNotification(state)
-        ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, serviceTypes(state))
+        val types = serviceTypes(state)
+        try {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, types)
+        } catch (e: RuntimeException) {
+            // Answered from outside the app (a headset, a car) with no screen of ours in front: the
+            // system refuses the microphone and camera types from the background, and an uncaught
+            // refusal here took the whole call down. Hold the call on what it will grant; the types
+            // are asked for again on the next state change, by when the call screen is up.
+            Log.w(TAG, "Foreground types $types refused; holding the call as a phone call only", e)
+            val fallback = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL else 0
+            runCatching { ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fallback) }
+                .onFailure { Log.e(TAG, "Couldn't keep the call in the foreground", it) }
+        }
     }
 
     private fun serviceTypes(state: CallUiState?): Int {
@@ -161,6 +174,7 @@ class CallService : Service() {
     )
 
     companion object {
+        private const val TAG = "CallService"
         private const val NOTIFICATION_ID = 0xFA_CE
         private const val OLD_CHANNEL_INCOMING = "facetime_incoming"
         private const val CHANNEL_INCOMING = "facetime_incoming_silent"

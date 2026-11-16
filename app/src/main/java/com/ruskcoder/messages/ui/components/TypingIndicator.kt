@@ -36,6 +36,17 @@ import com.ruskcoder.messages.data.model.BubbleStyle
 import com.ruskcoder.messages.ui.components.bubbles.BubbleRowInset
 import com.ruskcoder.messages.ui.components.bubbles.useAppleBubbleColors
 import com.ruskcoder.messages.ui.theme.LocalSettings
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathOperation
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
+import com.ruskcoder.messages.ui.components.bubbles.useAppleGlassFill
 
 /** How long one dot takes to rise and fall, and how far apart the three are staggered. */
 private const val DotCycleMs = 1000
@@ -115,13 +126,22 @@ fun TypingBubble(senders: List<GroupMember> = emptyList(), modifier: Modifier = 
 @Composable
 private fun AppleTypingPill() {
     val colors = useAppleBubbleColors(mine = false)
+    val onPhoto = LocalPhotoWallpaper.current
+    val glassFill = useAppleGlassFill(mine = false)
     // Room for the trail, which is drawn outside the pill and would otherwise be cut off by whatever
     // sits beside and below it.
     Box(modifier = Modifier.padding(start = AppleTailReach, bottom = AppleTailDrop)) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(U * 21),
-            modifier = Modifier
+            modifier = if (onPhoto) {
+                // Over a photo the pill is glass like the bubble it stands in for, and drawn as one
+                // shape — pill and trail together — since translucent pieces laid over each other
+                // show darker where they overlap.
+                Modifier
+                    .wallpaperGlass(glassFill, TypingPillShape, shade = GlassShade)
+                    .padding(horizontal = U * 68, vertical = U * 75)
+            } else Modifier
                 // Before the clip, so the circles are drawn outside the pill rather than inside it.
                 .drawBehind {
                     val u = U.toPx()
@@ -144,6 +164,18 @@ private fun AppleTypingPill() {
         ) {
             repeat(3) { index -> Dot(index, color = colors.meta, size = U * 56) }
         }
+    }
+}
+
+/** The Apple typing pill and its two-circle trail as one outline, for drawing it as glass. */
+private object TypingPillShape : Shape {
+    override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
+        val u = with(density) { U.toPx() }
+        val pill = Path().apply { addRoundRect(RoundRect(Rect(Offset.Zero, size), CornerRadius(size.height / 2f))) }
+        val big = Path().apply { addOval(Rect(Offset(u * 33.5f, u * 192.5f), u * 33.5f)) }
+        val small = Path().apply { addOval(Rect(Offset(u * -14f, u * 233f), u * 15f)) }
+        val trail = Path.combine(PathOperation.Union, big, small)
+        return Outline.Generic(Path.combine(PathOperation.Union, pill, trail))
     }
 }
 

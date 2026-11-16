@@ -178,6 +178,10 @@ class AppContainer(context: Context) {
         IMessageService(context.applicationContext, applicationScope)
     }
 
+    val locationShares: com.ruskcoder.messages.imessage.LocationShares by lazy {
+        com.ruskcoder.messages.imessage.LocationShares(imessageService, contactsRepository)
+    }
+
     val imessageNotifications: MessageNotifications by lazy {
         MessageNotifications(context.applicationContext).also { notifications ->
             notifications.hideContent = { settingsRepository.settings.value.hideNotificationContent }
@@ -258,6 +262,7 @@ class AppContainer(context: Context) {
             sender.autoSaveMedia = { settingsRepository.settings.value.autoSaveMedia }
             sender.linkPreviews = linkPreviews
             sender.linkPreviewsEnabled = { settingsRepository.settings.value.linkPreviews }
+            sender.outbox = com.ruskcoder.messages.imessage.OutboxRetry(context.applicationContext)
         }
     }
 

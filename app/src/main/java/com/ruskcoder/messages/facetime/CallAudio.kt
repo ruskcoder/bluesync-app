@@ -61,21 +61,6 @@ class CallAudio(
             return
         }
         val frame = payload.samplesPerFrame
-        val minBuffer = AudioRecord.getMinBufferSize(payload.sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-        val record = try {
-            AudioRecord(
-                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                payload.sampleRate,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                maxOf(minBuffer, frame * 2 * 4),
-            )
-        } catch (e: Exception) {
-            Log.e(TAG, "AudioRecord failed", e)
-            encoder.release()
-            return
-        }
-        attachEffects(record.audioSessionId)
 
         capturing = true
         captureThread = Thread({
@@ -86,39 +71,123 @@ class CallAudio(
             // capture read: the encoder can hand back two frames at once, and both need their own
             // timestamp.
             var sent = 0L
+            var record: AudioRecord? = null
+            var failures = 0
+            var lastAttempt = 0L
             try {
-                record.startRecording()
                 while (capturing) {
-                    var read = 0
-                    while (read < frame && capturing) {
-                        val n = record.read(pcm, read, frame - read)
-                        if (n <= 0) break
-                        read += n
+                    // The microphone can be unavailable when the call connects: the system refuses
+                    // it to a call answered with no screen of ours in front, or another app is
+                    // holding it. Opened once and given up on, the far end heard nothing for the
+                    // rest of the call. Instead it is reopened until it works, and silence goes out
+                    // meanwhile so their jitter buffer and our RTP clock keep running.
+                    if (record == null) {
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        if (now - lastAttempt >= REOPEN_INTERVAL_MS) {
+                            lastAttempt = now
+                            record = openRecord(payload, frame)
+                            if (record != null) failures = 0
+                        }
                     }
-                    if (read < frame) continue
+                    var read = 0
+                    val live = record
+                    if (live != null) {
+                        while (read < frame && capturing) {
+                            val n = live.read(pcm, read, frame - read)
+                            if (n <= 0) break
+                            read += n
+                        }
+                        if (read < frame) {
+                            // A read that returns nothing means the recording stopped under us.
+                            if (++failures >= MAX_READ_FAILURES) {
+                                Log.w(TAG, "Microphone stopped delivering audio; reopening it")
+                                closeRecord(live)
+                                record = null
+                            } else {
+                                Thread.sleep(payload.frameMs.toLong())
+                            }
+                            continue
+                        }
+                        failures = 0
+                    } else {
+                        // No microphone yet: pace silence at the codec's frame rate.
+                        Thread.sleep(payload.frameMs.toLong())
+                    }
                     // Muted still sends: silence keeps the far end's jitter buffer and our RTP clock
                     // running, which is what an iPhone does too.
-                    for (packet in encoder.encode(if (muted) silence else pcm)) {
+                    val input = if (muted || live == null) silence else pcm
+                    for (packet in encoder.encode(input)) {
                         send(payload, packet, sent)
                         sent += encoder.frameSamples.takeIf { it > 0 } ?: frame
                     }
                 }
+            } catch (_: InterruptedException) {
             } catch (e: Exception) {
                 Log.e(TAG, "Capture loop failed", e)
             } finally {
-                runCatching { record.stop() }
-                record.release()
+                record?.let(::closeRecord)
                 encoder.release()
             }
         }, "CallAudioCapture").apply { start() }
+    }
+
+    /** A started recording with the call's effects on it, or null when the microphone can't be had now. */
+    @SuppressLint("MissingPermission")
+    private fun openRecord(payload: AudioPayload, frame: Int): AudioRecord? {
+        val minBuffer = AudioRecord.getMinBufferSize(payload.sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        val record = try {
+            AudioRecord(
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                payload.sampleRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                maxOf(minBuffer, frame * 2 * 4),
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "AudioRecord unavailable: ${e.message}")
+            return null
+        }
+        // A constructor that does not throw can still hand back a recorder that never initialised,
+        // and starting that one threw, which ended the capture thread for good.
+        if (record.state != AudioRecord.STATE_INITIALIZED) {
+            Log.w(TAG, "AudioRecord did not initialise; will retry")
+            record.release()
+            return null
+        }
+        attachEffects(record.audioSessionId)
+        try {
+            record.startRecording()
+        } catch (e: Exception) {
+            Log.w(TAG, "AudioRecord would not start: ${e.message}")
+            closeRecord(record)
+            return null
+        }
+        if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+            Log.w(TAG, "AudioRecord is not recording; will retry")
+            closeRecord(record)
+            return null
+        }
+        Log.i(TAG, "Microphone open at ${payload.sampleRate}Hz")
+        return record
+    }
+
+    private fun closeRecord(record: AudioRecord) {
+        runCatching { record.stop() }
+        record.release()
+        synchronized(effects) {
+            effects.forEach { runCatching { it.release() } }
+            effects.clear()
+        }
     }
 
     fun stopCapture() {
         capturing = false
         captureThread?.join(500)
         captureThread = null
-        effects.forEach { runCatching { it.release() } }
-        effects.clear()
+        synchronized(effects) {
+            effects.forEach { runCatching { it.release() } }
+            effects.clear()
+        }
     }
 
     /** One received packet from one of [participant]'s audio streams. Called on a protocol thread. */
@@ -126,8 +195,15 @@ class CallAudio(
         val key = StreamKey(participant, stream)
         val playback = playbacks[key]?.takeIf { it.payload == payload }
             ?: createPlayback(key, payload) ?: return
-        val pcm = playback.decoder.decode(packet) ?: return
-        playback.track.write(pcm, 0, pcm.size, AudioTrack.WRITE_NON_BLOCKING)
+        // Called from the protocol's thread through the Rust bridge: a codec or track failure must
+        // not unwind into it, or one bad packet stops every stream after it.
+        try {
+            val pcm = playback.decoder.decode(packet) ?: return
+            playback.track.write(pcm, 0, pcm.size, AudioTrack.WRITE_NON_BLOCKING)
+        } catch (e: Exception) {
+            Log.w(TAG, "Playing audio from $participant failed; starting its stream over", e)
+            playbacks.remove(key)?.let(::releasePlayback)
+        }
     }
 
     fun removeParticipant(participant: Long) {
@@ -176,6 +252,16 @@ class CallAudio(
             return null
         }
         Log.i(TAG, "Playing ${key.stream} audio from ${key.participant} as $payload")
+        return try {
+            buildPlayback(key, payload, decoder)
+        } catch (e: Exception) {
+            Log.e(TAG, "Couldn't open a speaker track for ${key.participant}", e)
+            decoder.release()
+            null
+        }
+    }
+
+    private fun buildPlayback(key: StreamKey, payload: AudioPayload, decoder: CallAudioDecoder): Playback {
         val screen = key.stream == AudioStream.SCREEN
         val minBuffer = AudioTrack.getMinBufferSize(payload.sampleRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val track = AudioTrack.Builder()
@@ -207,13 +293,19 @@ class CallAudio(
         playback.decoder.release()
     }
 
-    private fun attachEffects(session: Int) {
-        if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(session)?.also { it.enabled = true; effects += it }
-        if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(session)?.also { it.enabled = true; effects += it }
-        if (AutomaticGainControl.isAvailable()) AutomaticGainControl.create(session)?.also { it.enabled = true; effects += it }
+    private fun attachEffects(session: Int) = synchronized(effects) {
+        runCatching {
+            if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(session)?.also { it.enabled = true; effects += it }
+            if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(session)?.also { it.enabled = true; effects += it }
+            if (AutomaticGainControl.isAvailable()) AutomaticGainControl.create(session)?.also { it.enabled = true; effects += it }
+        }.onFailure { Log.w(TAG, "Couldn't attach the call's audio effects", it) }
     }
 
     private companion object {
         const val TAG = "CallAudio"
+        /** How often an unavailable microphone is tried again. */
+        const val REOPEN_INTERVAL_MS = 1_000L
+        /** Empty reads in a row before a recording is taken to have died and is reopened. */
+        const val MAX_READ_FAILURES = 25
     }
 }

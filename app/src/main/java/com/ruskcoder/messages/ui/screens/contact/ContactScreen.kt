@@ -21,10 +21,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.outlined.Videocam
 import com.ruskcoder.messages.ui.components.frostedFill
 import com.ruskcoder.messages.ui.components.ControlTint
 import com.ruskcoder.messages.ui.components.ControlBlur
@@ -75,8 +75,8 @@ private data class ContactAction(val icon: androidx.compose.ui.graphics.vector.I
  * bare number nobody has saved.
  */
 private val ACTIONS = listOf(
-    ContactAction(Icons.Filled.Call, "Audio"),
-    ContactAction(Icons.Filled.Videocam, "Video"),
+    ContactAction(Icons.Outlined.Call, "Audio"),
+    ContactAction(Icons.Outlined.Videocam, "Video"),
     ContactAction(Icons.Filled.Search, "Search"),
     ContactAction(Icons.Filled.Person, "Contact"),
 )

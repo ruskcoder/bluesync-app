@@ -83,12 +83,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.State
+import androidx.compose.runtime.SideEffect
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
@@ -96,6 +98,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
@@ -114,6 +118,9 @@ import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.Job
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -176,6 +183,7 @@ import com.ruskcoder.messages.ui.components.effects.rememberScreenEffect
 import com.ruskcoder.messages.data.model.ReplyPreview
 import com.ruskcoder.messages.data.model.ThemeMode
 import com.ruskcoder.messages.data.model.canReact
+import com.ruskcoder.messages.data.model.unsentOriginal
 import com.ruskcoder.messages.data.model.caption
 import com.ruskcoder.messages.data.model.fileUri
 import com.ruskcoder.messages.data.model.colorFor
@@ -202,6 +210,9 @@ import com.ruskcoder.messages.transcribe.SpeechModel
 import com.ruskcoder.messages.transcribe.SpeechModelStore
 import com.ruskcoder.messages.transcribe.TranscriptionState
 import com.ruskcoder.messages.transcribe.VoiceTranscriptions
+import com.ruskcoder.messages.transcribe.TimedWord
+import com.ruskcoder.messages.ui.components.LocalVoiceWordTimes
+import com.ruskcoder.messages.ui.components.VoiceWordTimes
 import com.ruskcoder.messages.ui.components.barFilm
 import com.ruskcoder.messages.ui.components.AppDropdownMenu
 import com.ruskcoder.messages.ui.components.AppMenuItem
@@ -211,6 +222,7 @@ import com.ruskcoder.messages.ui.components.ChatComposer
 import com.ruskcoder.messages.ui.components.ChatWallpaper
 import com.ruskcoder.messages.ui.components.composerSurfaceFor
 import com.ruskcoder.messages.ui.components.EditScrim
+import com.ruskcoder.messages.ui.components.EDIT_SCRIM_MS
 import com.ruskcoder.messages.ui.components.LocalChatBackdrop
 import com.ruskcoder.messages.ui.components.chatBackdropBlur
 import com.ruskcoder.messages.ui.components.chatBackdropSource
@@ -278,6 +290,12 @@ import com.ruskcoder.messages.util.formatClock
 import com.ruskcoder.messages.util.makeId
 import com.ruskcoder.messages.data.model.trimRuns
 import com.ruskcoder.messages.ui.components.ArrivalMs
+import com.ruskcoder.messages.ui.components.DraftGeometry
+import com.ruskcoder.messages.ui.components.SendFlight
+import com.ruskcoder.messages.ui.components.SendFlightLayer
+import com.ruskcoder.messages.ui.components.bubbles.LocalDraftTextWidth
+import com.ruskcoder.messages.data.model.BubbleStyle
+import androidx.compose.ui.geometry.isSpecified
 import com.ruskcoder.messages.util.copyMediaToClipboard
 import com.ruskcoder.messages.util.saveAttachmentToDevice
 import com.ruskcoder.messages.util.shareMedia
@@ -327,6 +345,9 @@ private val NoComposeRequests: StateFlow<String?> = MutableStateFlow(null)
 
 /** Stands in for the transcription service on a build without one, for the same reason as above. */
 private val NoTranscriptions: StateFlow<Set<String>> = MutableStateFlow(emptySet())
+
+/** The same, for word times. */
+private val NoWordTimings: StateFlow<Map<String, List<TimedWord>>> = MutableStateFlow(emptyMap())
 private val NoModels: StateFlow<Set<SpeechModel>> = MutableStateFlow(emptySet())
 
 /** How much daylight the row being edited keeps above the send bar once the keyboard is up. */
@@ -352,6 +373,20 @@ private const val PanelDismissVelocity = 900f
 /** The send bar's own gap above the navigation bar, which the "+" card takes over while it stands. */
 private val ComposerBottomMargin = 6.dp
 
+/**
+ * The conversation's bottom padding while an edit is open: where it stood when the edit began
+ * ([base]), what the edited row needs on top of that to clear the keyboard ([lift]), and the slot
+ * the keyboard is travelling between, which the lift is paid out along. [released] once the edit is
+ * over and the hold is only waiting for the keyboard to come back down past it.
+ */
+private data class EditHold(
+    val base: Dp,
+    val lift: Dp,
+    val slotFrom: Dp,
+    val slotTo: Dp,
+    val released: Boolean = false,
+)
+
 /** Below this, an IME inset is a keyboard mid-animation rather than a keyboard. */
 private val MinKeyboardHeight = 120.dp
 
@@ -363,6 +398,22 @@ private const val KeyboardPredictionMs = 700L
  * entrance and a beat, the same wait the conversation gives a tail before handing it down a run.
  */
 private const val StackTailHandoverMs = ArrivalMs + 100L
+
+/**
+ * A multi-line message growing in under the send bar, which holds its height until the row lands.
+ * The row's id is known before the store has written it; [started] is raised once the row has
+ * turned up, which lets the bar and the row's entrance go on the same frame. [pushes] marks one long
+ * enough to have scrolled in the bar — see [SendFlight.pushSpec].
+ */
+private class GrowSend(val id: String, val pushes: Boolean) {
+    var started by mutableStateOf(false)
+}
+
+/**
+ * How long a send in flight waits in the bar for its row to be written before giving up and letting
+ * the row arrive on its own. Normally a frame or two; a sync holding the store can take far longer.
+ */
+private const val FlightWaitMs = 1500L
 
 /**
  * How long the card below the send bar takes to open into an empty slot, or close back out of one.
@@ -522,8 +573,42 @@ fun ChatScreen(
     val stored by thread.collectAsStateWithLifecycle()
     // Call cards come out here, before anything counts or groups the thread, so the runs, the
     // unread marker and the selection all see the same list the screen draws.
-    val messages = remember(stored, settings.callBubbles) {
-        if (settings.callBubbles) stored else stored.filterNot { it is Message.Call }
+    /**
+     * Edits saved here that the conversation has not caught up with yet, by message.
+     *
+     * An edit is only written to the message once Apple has taken it, a round trip later. Drawn
+     * from the stored message alone, the field folded back down into the bubble with the *old*
+     * words — at the old width — and then the bubble jumped to the new ones when the write landed.
+     * Shown from the moment of the save instead, the field closes onto the bubble the new words
+     * actually make. Dropped once the stored message says the same thing, or if the edit fails, in
+     * which case the bubble goes back to what was really sent.
+     */
+    var pendingEdits by remember(chatId) { mutableStateOf<Map<String, String>>(emptyMap()) }
+    val messages = remember(stored, settings.callBubbles, pendingEdits) {
+        val shown = if (settings.callBubbles) stored else stored.filterNot { it is Message.Call }
+        if (pendingEdits.isEmpty()) {
+            shown
+        } else {
+            shown.map { message ->
+                val text = pendingEdits[message.id]
+                if (message is Message.Text && text != null && message.text != text) {
+                    // Exactly what the stored copy will say once the edit lands, so that landing
+                    // changes nothing on screen: the words, unformatted, with the version they
+                    // replaced at the end of the log.
+                    message.copy(text = text, runs = emptyList(), edited = true, history = message.history + message.text)
+                } else {
+                    message
+                }
+            }
+        }
+    }
+    LaunchedEffect(stored, pendingEdits) {
+        if (pendingEdits.isEmpty()) return@LaunchedEffect
+        val landed = pendingEdits.filter { (id, text) ->
+            val stored = stored.firstOrNull { it.id == id }
+            stored == null || (stored as? Message.Text)?.text == text
+        }.keys
+        if (landed.isNotEmpty()) pendingEdits = pendingEdits - landed
     }
 
     /**
@@ -749,10 +834,28 @@ fun ChatScreen(
     // Focus-thread replies: the lifted bubbles, and whether they are on their way back.
     var focusedEntries by remember(chatId) { mutableStateOf<List<FocusedEntry>>(emptyList()) }
     var focusClosing by remember { mutableStateOf(false) }
+
+    /** Where the send bar last laid the draft out — what a send lifts the words out of. */
+    val draftGeometry = remember { DraftGeometry() }
+    /** A multi-line draft on its way out of the bar and into the conversation — see [SendFlight]. */
+    var sendFlight by remember(chatId) { mutableStateOf<SendFlight?>(null) }
+    /**
+     * Raised for the length of [SendFlight.barResize] after a multi-line draft is sent without a
+     * flight — one long enough to scroll inside the field. The words leave the bar at once, but the
+     * bar eases back down to one line on the flight's clock rather than its own quick resize, which
+     * from that height read as the bar snapping shut.
+     */
+    var barSettling by remember { mutableStateOf<Job?>(null) }
+    /** A multi-line message growing in under the bar — see [GrowSend]. */
+    var growSend by remember(chatId) { mutableStateOf<GrowSend?>(null) }
     var editingId by remember { mutableStateOf<String?>(null) }
 
-    /** How tall the editor is right now, so a field that wraps re-pins itself above the bar. */
-    var editorHeight by remember { mutableIntStateOf(0) }
+    /** The conversation's bottom padding, held still for as long as a message is being rewritten. */
+    var editHold by remember { mutableStateOf<EditHold?>(null) }
+
+    /** The row most recently edited, for the scrim to keep its cut around while it fades. */
+    val lastEditedId = remember { arrayOfNulls<String>(1) }
+    SideEffect { editingId?.let { lastEditedId[0] = it } }
     var selecting by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf(setOf<String>()) }
     var attachmentPanelVisible by remember { mutableStateOf(false) }
@@ -889,6 +992,13 @@ fun ChatScreen(
      */
     val transcribing by (voiceTranscriptions?.running ?: NoTranscriptions).collectAsStateWithLifecycle()
     val transcriptionFailed by (voiceTranscriptions?.failed ?: NoTranscriptions).collectAsStateWithLifecycle()
+    // When each word of a played clip is said, so its transcript can light up as it goes.
+    val wordTimings by (voiceTranscriptions?.timings ?: NoWordTimings).collectAsStateWithLifecycle()
+    val voiceWordTimes = remember(voiceTranscriptions, wordTimings) {
+        voiceTranscriptions?.let { runner ->
+            VoiceWordTimes(words = { wordTimings[it] }, ensure = runner::ensureTimings)
+        }
+    }
 
     /**
      * Whether the model the settings name is actually on the phone.
@@ -1053,7 +1163,10 @@ fun ChatScreen(
     val windowInfo = androidx.compose.ui.platform.LocalWindowInfo.current
     LaunchedEffect(composeRequest) {
         if (composeRequest != chatId) return@LaunchedEffect
-        onComposerFocused()
+        // Put the request down only once it has been acted on (in `finally`): clearing it up
+        // front changes this effect's own key, which cancels the coroutine before it ever
+        // focuses anything.
+        try {
         // A notification tap lands here while the shade is still animating away, so the window
         // does not have input focus yet — and a keyboard asked for by an unfocused window is
         // silently refused. Wait for the window, then keep trying for a moment: on a cold start
@@ -1070,6 +1183,9 @@ fun ChatScreen(
                 }
                 kotlinx.coroutines.delay(50)
             }
+        }
+        } finally {
+            onComposerFocused()
         }
     }
 
@@ -1245,12 +1361,30 @@ fun ChatScreen(
         bottomBarHeight + composerGapNow() + maxOf(bottomSlotNow(), navBottomNow() + panelSlot.value)
 
     /**
+     * What the conversation is padded by: the send bar's stack, except while an edit holds it.
+     *
+     * Held, it is the padding the edit began with plus the [EditHold.lift] the row needs to clear
+     * the keyboard — and that lift is paid out in step with the keyboard's own slide rather than up
+     * front, so the field rises with the keys instead of jumping ahead of them. Once the edit is
+     * over the hold gives way to the live stack the moment the live one is the smaller, which is
+     * the keyboard going back down taking the row with it.
+     */
+    fun threadBottomNow(): Dp {
+        val live = composerStackNow()
+        val hold = editHold ?: return live
+        val travel = hold.slotTo - hold.slotFrom
+        val progress = if (travel > 0.dp) ((bottomSlotNow() - hold.slotFrom) / travel).coerceIn(0f, 1f) else 1f
+        val held = hold.base + hold.lift * progress
+        return if (hold.released) minOf(held, live) else held
+    }
+
+    /**
      * [composerStackNow] as one stable lambda, for the thread to read at layout time.
      *
      * Remembered once: everything it reads is snapshot state it looks up on each call, so the same
      * instance stays correct — and a new lambda every recomposition would stop the thread skipping.
      */
-    val composerStackProvider: () -> Dp = remember { { composerStackNow() } }
+    val composerStackProvider: () -> Dp = remember { { threadBottomNow() } }
 
     /**
      * True from the moment a focused reply asks for the keyboard until the keyboard is actually up.
@@ -1783,10 +1917,12 @@ fun ChatScreen(
          * Words alone: anything carrying pictures, files, a game or a poll sends those first, and
          * the words join the stack once they have gone, the way they always have.
          */
-        val joining = if (wasFocused && poll == null && game == null && pictures.isEmpty() && files.isEmpty() && body.isNotBlank()) {
+        val wordsOnly = poll == null && game == null && pictures.isEmpty() && files.isEmpty() && body.isNotBlank()
+        /** The row the store is about to write for these words, under the id it will be told to use. */
+        fun pendingWords(): Message.Text {
             val trimmed = body.trim()
             val now = System.currentTimeMillis()
-            Message.Text(
+            return Message.Text(
                 id = makeId(),
                 text = trimmed,
                 runs = trimRuns(body, trimmed, runs),
@@ -1797,13 +1933,50 @@ fun ChatScreen(
                 status = null,
                 replyTo = quoted,
             )
-        } else {
-            null
         }
+        val joining = if (wasFocused && wordsOnly) pendingWords() else null
         if (joining != null) {
             joinStack(joining)
             // The next thing typed answers this one — see the note at the end of the send below.
             replyTo = ReplyPreview(joining.id, senderName(joining), joining.preview(), joining.mine)
+        }
+
+        /**
+         * A draft that ran onto more than one line, lifted out of the bar as it stands — see
+         * [SendFlight]. Apple's style only for now, and only for plain words: no quote over it and
+         * no effect to play on arrival, both of which belong to the row's own entrance. Not while
+         * scrolled back through the history either, where the row lands below the fold and there
+         * is nowhere on screen to fly to.
+         */
+        val origin = draftGeometry.locate()
+        /**
+         * A message that ran onto more than one line in the bar grows in where it was typed, its
+         * bottom on the bar as the bar settles back to one line — see [GrowSend]. One long enough
+         * to have scrolled in the bar grows the same way, and pushes the conversation up out of its
+         * way faster than it grows, since it is far taller than the room the bar gives back.
+         */
+        val multiLine = joining == null && wordsOnly && quoted == null && effect == null && !scrolledUp &&
+            settings.bubbleType == BubbleStyle.APPLE && draftGeometry.lineCount > 1
+        val overflowing = multiLine && draftGeometry.overflows()
+        // The lift out of the bar — see [SendFlight] — is switched off. To bring it back, restore:
+        // val flying = if (multiLine && !overflowing && origin.isSpecified) pendingWords() else null
+        val flying: Message.Text? = null
+        val growing = if (multiLine) pendingWords() else null
+        val held = growing
+        if (held != null) growSend = GrowSend(held.id, pushes = overflowing)
+        if (flying == null && held == null && draftGeometry.lineCount > 1) {
+            barSettling?.cancel()
+            barSettling = coroutineScope.launch {
+                delay(SendFlight.BAR_RESIZE_MS)
+                barSettling = null
+            }
+        }
+        if (flying != null) {
+            sendFlight = SendFlight(
+                message = flying,
+                from = origin,
+                isFirstInRun = messages.lastOrNull()?.mine != true,
+            )
         }
 
         coroutineScope.launch {
@@ -1886,7 +2059,11 @@ fun ChatScreen(
                 carriedQuote = null
             }
             if (body.isBlank()) return@launch
-            val sent = imessageSender.sendText(chatId, identity, body, carriedQuote, runs, effect, localId = joining?.id)
+            val sent = imessageSender.sendText(chatId, identity, body, carriedQuote, runs, effect, localId = (joining ?: flying ?: held)?.id)
+            // A flight whose row was never written, or was written under some other id, has
+            // nowhere to land: it is called off and the row, if any, arrives on its own.
+            if (flying != null && sent?.id != flying.id && sendFlight?.message?.id == flying.id) sendFlight = null
+            if (held != null && sent?.id != held.id && growSend?.id == held.id) growSend = null
             if (joining != null) {
                 // The reply is already in the stack; what comes back is the row it stands for.
                 when {
@@ -2032,7 +2209,9 @@ fun ChatScreen(
         // "this refers to something a long way up"; in the stack that something is right there, so
         // it comes up as the message it is and the reference is closed. Only the chain leading *to*
         // this message — what you are answering is this, not whatever was said under it later.
-        val chain = replyChainOf(message)
+        // The whole thread, not just the ancestors: every reply to anything in it belongs to the same
+        // thread once sent, so an earlier reply to this message must still be in the stack.
+        val chain = threadOf(messages, message.id).ifEmpty { replyChainOf(message) }
         if (chain.size > 1) {
             val viewport = threadState.listState.layoutInfo.viewportSize.height.toFloat()
             focusedEntries = stackEntries(chain, viewport, swipedId = message.id, fromX = fromX)
@@ -2143,33 +2322,103 @@ fun ChatScreen(
     val quietIds = remember(focusedEntries) {
         focusedEntries.filter { it.originTop == null }.map { it.message.id }.toSet()
     }
-    val bubbleHiddenIds = remember(focusedEntries, menuTarget) {
+    val bubbleHiddenIds = remember(focusedEntries, menuTarget, sendFlight) {
         focusedEntries.filter { it.hideQuote }.map { it.message.id }.toSet() +
             // A long press lifts the message and nothing it is joined to. The quote over it and the
             // connector reaching up from it are the row's; taken along with the bubble, the line
             // blinked out the moment the message was pressed. See [FocusedMessageOverlay].
-            setOfNotNull(menuTarget?.message?.id)
+            setOfNotNull(menuTarget?.message?.id) +
+            // A send in flight: the row grows in and pushes the conversation up, and the flight
+            // draws its bubble until it lands there.
+            setOfNotNull(sendFlight?.message?.id)
+    }
+
+    /**
+     * Flies the send, once its row is in the thread to aim at.
+     *
+     * The bubble waits in the bar until then — a frame or two, usually, for the store to write the
+     * row — so the flight and the row's own growth set off together. Given up on if the row does not
+     * turn up at all, rather than leaving words parked in the bar.
+     */
+    /**
+     * Holds the bar until the growing row is in the thread, then lets both go on the same frame —
+     * the row's growth and the bar's settling are the one movement, so they have to start together.
+     */
+    LaunchedEffect(growSend) {
+        val grow = growSend ?: return@LaunchedEffect
+        withTimeoutOrNull(FlightWaitMs) {
+            while (threadState.rowRect(grow.id) == null) withFrameNanos { }
+        }
+        grow.started = true
+        delay(SendFlight.BAR_RESIZE_MS)
+        if (growSend === grow) growSend = null
+    }
+
+    LaunchedEffect(sendFlight) {
+        val flight = sendFlight ?: return@LaunchedEffect
+        val ready = withTimeoutOrNull(FlightWaitMs) {
+            while (threadState.rowRect(flight.message.id) == null) withFrameNanos { }
+        }
+        if (ready != null) flight.fly()
+        if (sendFlight === flight) sendFlight = null
     }
 
     /**
      * Pairs a message with its row's measured place in the thread. A row that isn't laid out — which
      * a long press can't reach anyway — falls back to the top of the conversation.
      */
-    // The row being rewritten has to stay in sight of the keyboard that opened for it. Keyed on the
-    // slot as well as the keyboard, so the bar growing a line — the field wrapping onto a second —
-    // is enough to check again.
+    // Rewriting a message freezes the conversation where it stands. Its bottom padding is held at
+    // what it was when the edit began, so the keyboard opening under the field moves nothing — the
+    // keys slide up over the conversation the way they slide over anything else. The one exception
+    // is a row the keyboard would land on: that is lifted, once, by exactly what it takes to clear
+    // the keys and the send bar riding on them, and in step with the keyboard. Worked out from where
+    // the keyboard is going rather than following it frame by frame, which is what used to re-pin
+    // the row on every frame of the slide and walk it off the top of the screen.
     LaunchedEffect(editingId) {
-        val id = editingId ?: return@LaunchedEffect
-        // Pinned rather than merely rescued: every one of these is something that moved the field
-        // or the space under it, and "it was clear a moment ago" is not the question. The field
-        // growing a line is included, which is what `editorHeight` is for. Collected rather than
-        // keyed, so the keyboard sliding in does not recompose the screen on each frame to say so.
-        snapshotFlow { Triple(bottomSlotNow(), bottomBarHeight, editorHeight) }.collectLatest { (slot, bar, _) ->
-            threadState.revealAbove(
-                messageId = id,
-                insetPx = with(density) { (bar + slot + EditRevealMargin).roundToPx() },
-                force = true,
-            )
+        val id = editingId
+        if (id == null) {
+            val hold = editHold ?: return@LaunchedEffect
+            editHold = hold.copy(released = true)
+            // Let go of entirely once the live stack has come back under the hold — at which point
+            // dropping it changes nothing on screen — or after the keyboard has had ample time to
+            // settle, if it is staying up for something else.
+            withTimeoutOrNull(KeyboardCoverMs + 300L) {
+                snapshotFlow { composerStackNow() <= threadBottomNow() + 0.5.dp && bottomSlotNow() <= navBottomNow() + 1.dp }
+                    .first { it }
+            }
+            editHold = null
+            return@LaunchedEffect
+        }
+        val base = threadBottomNow()
+        val from = bottomSlotNow()
+        fun predictedSlot(): Dp {
+            val target = imeTargetNow()
+            return when {
+                target - navBottomNow() > MinKeyboardHeight -> target
+                // Already up — for the send bar, say — and staying up for the field instead.
+                from - navBottomNow() > MinKeyboardHeight -> from
+                // Not asked for yet: the field asks on its first frame. The height it was last seen
+                // at is where it is about to be.
+                else -> navBottomNow() + (if (keyboardHeight > 0f) keyboardHeight.dp else DefaultPanelHeight)
+            }
+        }
+        // Where the row is now, read before anything has moved it — and before the keyboard has
+        // been asked for, which the field does on its first frame. Waiting a frame for the row to
+        // report itself let the keyboard start up first, and the lift then came in all at once at
+        // whatever share of the slide the keyboard had already made: the jerk upward.
+        val rowBottomPx = threadState.liveRowRect(id)?.bottom
+            ?: snapshotFlow { threadState.editingRow }.filterNotNull().first().let { it.top + it.height }
+        val rowBottom = with(density) { rowBottomPx.toDp() }
+        val windowHeight = with(density) { windowInfo.containerSize.height.toDp() }
+        // Against the keyboard alone: the send bar fades out for the length of the edit, so the
+        // field only has to clear the keys. Counting the bar as well lifted the row a bar's height
+        // too far, and left the bar — dimmed nearly black — showing in the gap under the field.
+        fun liftFor(to: Dp): Dp = (rowBottom - (windowHeight - to - EditRevealMargin)).coerceAtLeast(0.dp)
+        val firstTo = maxOf(predictedSlot(), from)
+        editHold = EditHold(base = base, lift = liftFor(firstTo), slotFrom = from, slotTo = firstTo)
+        // Recomputed if the keyboard turns out to be going somewhere other than predicted.
+        snapshotFlow { maxOf(predictedSlot(), from) }.collect { to ->
+            editHold = editHold?.copy(lift = liftFor(to), slotTo = to)
         }
     }
 
@@ -2280,6 +2529,10 @@ fun ChatScreen(
     // blurs it away behind what has been lifted off it — so the conversation records itself for all
     // of them to sample.
     val backdrop = rememberChatBackdrop()
+    // A photo behind an Apple conversation turns its bubbles to frosted glass and its bare words
+    // white — see [LocalPhotoWallpaper]. The photo records itself blurred, once, for them to share.
+    val photoWallpaper = chat?.wallpaperUri != null && settings.bubbleType == com.ruskcoder.messages.data.model.BubbleStyle.APPLE
+    val wallpaperGlass = rememberChatBackdrop(enabled = photoWallpaper)
 
     // The header blurs and dims with the conversation while a message is picked out or a reply is
     // focused. Left sharp above a blurred thread it read as a hole in the overlay rather than the
@@ -2295,8 +2548,11 @@ fun ChatScreen(
     ChatThemeProvider(themeKey = chatThemeKey, darkTheme = dark, hue = chat?.themeHue ?: ChatThemeKey.DEFAULT_HUE) {
       CompositionLocalProvider(
           LocalChatBackdrop provides backdrop,
+          com.ruskcoder.messages.ui.components.LocalPhotoWallpaper provides photoWallpaper,
+          com.ruskcoder.messages.ui.components.LocalWallpaperGlass provides wallpaperGlass,
           LocalSettings provides settings,
           LocalAttachmentRetry provides onRetryDownloads,
+          LocalVoiceWordTimes provides voiceWordTimes,
           // Provided over the whole screen rather than only over the thread, so a poll lifted into
           // the long-press overlay or a focused reply still shows the votes it has collected and
           // can still be answered from where it is standing.
@@ -2382,12 +2638,12 @@ fun ChatScreen(
                             // to one editor, and only one of them honouring the limit would be a
                             // limit in name only.
                             canEdit = selectedIds.size == 1 && messages.any { it.id in selectedIds && it.editable() },
-                            canReply = selectedIds.size == 1,
+                            canReply = selectedIds.size == 1 && messages.none { it.id in selectedIds && it is Message.Deleted },
                             onClose = { selecting = false; selectedIds = emptySet() },
                             onCopy = {
                                 // In the order they appear in the conversation, not the order they
                                 // happened to be ticked in.
-                                copyToClipboard(messages.filter { it.id in selectedIds }.joinToString("\n") { it.preview() })
+                                copyToClipboard(messages.filter { it.id in selectedIds }.joinToString("\n") { it.unsentOriginal().preview() })
                                 selecting = false; selectedIds = emptySet()
                             },
                             onDelete = { showDeleteDialog = true },
@@ -2592,6 +2848,9 @@ fun ChatScreen(
                   }
                 },
             ) { padding ->
+                // Every bubble on this screen — the thread's, a lifted stack's, a long-pressed one,
+                // one in flight — wraps your words at the send bar's width. See [LocalDraftTextWidth].
+                CompositionLocalProvider(LocalDraftTextWidth provides draftGeometry.textWidth) {
                 // The header overlays the conversation rather than sitting above it — the thread's
                 // viewport runs the full height and only its scroll *content* is inset, which is
                 // what lets bubbles pass under the Apple bar's blur. Same idea at the bottom, where
@@ -2601,6 +2860,7 @@ fun ChatScreen(
                     // conversation scrolling over it, but not the bars themselves.
                     ChatWallpaper(
                         photoUri = chat?.wallpaperUri,
+                        glass = wallpaperGlass,
                         modifier = Modifier
                             .chatBackdropSource(backdrop)
                             // Two fingers on the conversation size its text. There is no setting
@@ -2634,7 +2894,6 @@ fun ChatScreen(
                             com.ruskcoder.messages.ui.components.LocalMemberActions provides memberActions,
                             LocalStickerTargets provides stickerTargets,
                             com.ruskcoder.messages.ui.components.LocalStickerDrag provides stickerDrag,
-                            com.ruskcoder.messages.ui.components.bubbles.LocalCallBack provides faceTime,
                         ) {
                         MessageThread(
                             messages = messages,
@@ -2650,6 +2909,10 @@ fun ChatScreen(
                             hiddenIds = hiddenIds,
                             bubbleHiddenIds = bubbleHiddenIds,
                             quietIds = quietIds,
+                            growIds = setOfNotNull(growSend?.id),
+                            pushIds = setOfNotNull(growSend?.takeIf { it.pushes }?.id),
+                            // Held until the bar is let go of, so the row and the bar set off together.
+                            entranceHeld = { id -> growSend?.let { it.id == id && !it.started } == true },
                             transfers = attachmentTransfers,
                             highlightedId = search.currentHitId ?: arrivedAt,
                             peerName = identity.name.ifBlank { "They" },
@@ -2672,11 +2935,16 @@ fun ChatScreen(
                                 null
                             },
                             editingId = editingId,
-                            onEditorHeight = { editorHeight = it },
                             onEditCommit = { text ->
                                 val id = editingId
                                 editingId = null
-                                if (id != null) imessageSender.edit(chatId, id, text)
+                                if (id != null) {
+                                    val body = text.trim()
+                                    // On the same frame the edit closes, so the field folds onto the
+                                    // new words — see [pendingEdits].
+                                    pendingEdits = pendingEdits + (id to body)
+                                    imessageSender.edit(chatId, id, body, onFailure = { pendingEdits = pendingEdits - id })
+                                }
                             },
                             onEditCancel = { editingId = null },
                             onReply = { message, fromX -> startReply(message, fromX) },
@@ -2709,7 +2977,9 @@ fun ChatScreen(
                                 // Measured where the row actually sits, so the bars can hang off the
                                 // message rather than off the bottom of the screen.
                                 val anchor = messageAnchor(message, threadState.rowRect(message.id))
-                                if (settings.longPressMenu) {
+                                // A call log has nothing to select, so it opens the menu either way:
+                                // that is the only place it can be deleted from.
+                                if (settings.longPressMenu || message is Message.Call) {
                                     menuClosing = false
                                     menuTarget = anchor
                                 } else {
@@ -2941,6 +3211,18 @@ fun ChatScreen(
                                 myHandles = myHandles,
                             )
                         }
+
+                        // The fill of a send in flight, in here with the conversation so the send
+                        // bar's glass frosts it as it rises out from behind the pill. Its words are
+                        // drawn over the bar instead — see the layer after the bar below.
+                        sendFlight?.let { flight ->
+                            SendFlightLayer(
+                                flight = flight,
+                                words = false,
+                                landingNow = { threadState.rowRect(flight.message.id)?.bubbleTop },
+                                myHandles = myHandles,
+                            )
+                        }
                     }
 
                     // The WhatsApp system notice that sits centered above a conversation's first
@@ -2970,9 +3252,11 @@ fun ChatScreen(
                     // in the thread, so the message is only ever drawn once.
                     menuTarget?.let { anchor ->
                         val target = anchor.message
+                        // What the menu's actions work on: an unsent message answers as what it was.
+                        val original = target.unsentOriginal()
                         // A photo group, and for a card stack the picture currently on top of it.
-                        val targetGroup = (target as? Message.AttachmentMessage)?.attachment as? Attachment.MediaGroup
-                        val targetSingle = (target as? Message.AttachmentMessage)?.attachment
+                        val targetGroup = (original as? Message.AttachmentMessage)?.attachment as? Attachment.MediaGroup
+                        val targetSingle = (original as? Message.AttachmentMessage)?.attachment
                         val targetImage = targetSingle as? Attachment.Image
                         val stackTop = targetGroup
                             ?.takeIf { settings.multiMediaStyle == com.ruskcoder.messages.data.model.MultiMediaStyle.STACK }
@@ -3019,7 +3303,7 @@ fun ChatScreen(
                             editable = target.editable(),
                             // An unsent message offers what it said and a way to clear it, and none of
                             // the things that act on a message that still exists.
-                            onReply = if (target is Message.Deleted) null else ({ closeMessageMenu(); pendingAction = { startReply(target) } }),
+                            onReply = if (target is Message.Deleted || target is Message.Call) null else ({ closeMessageMenu(); pendingAction = { startReply(target) } }),
                             // The overlay's only part in an edit is getting out of the way: the
                             // bubble goes home and the row it lands in becomes the editor.
                             onEdit = { closeMessageMenu(); pendingAction = { editingId = target.id } },
@@ -3029,6 +3313,7 @@ fun ChatScreen(
                                 else -> "Copy"
                             },
                             onCopy = when {
+                                target is Message.Call -> null
                                 // A video has nothing a clipboard can usefully hold, and the text
                                 // behind a photo or a grid is only its preview ("Photo"), which is
                                 // not what anyone pressing Copy on a picture wants.
@@ -3044,26 +3329,25 @@ fun ChatScreen(
                                     ).show()
                                     closeMessageMenu()
                                 })
-                                target !is Message.Deleted -> ({ copyToClipboard(target.preview()); closeMessageMenu() })
-                                target.text.isNotBlank() -> ({ copyToClipboard(target.text); closeMessageMenu() })
-                                else -> null
+                                original is Message.Deleted -> null
+                                else -> ({ copyToClipboard(original.preview()); closeMessageMenu() })
                             },
                             // Highlighting part of a message only means something where there are
                             // words: a photo or a voice note has nothing to drag a handle through.
                             selection = if (selectingText) bubbleSelection else null,
-                            onSelectText = if (target is Message.Text || (target is Message.Deleted && target.text.isNotBlank())) {
+                            onSelectText = if (original is Message.Text) {
                                 { selectingText = true }
                             } else {
                                 null
                             },
                             // The one action that leaves something behind: the conversation stays in
                             // the checkbox column with this message already ticked.
-                            onSelectMessages = if (target is Message.Deleted) {
+                            onSelectMessages = if (target is Message.Call) {
                                 null
                             } else {
                                 { closeMessageMenu(); pendingAction = { selecting = true; selectedIds = setOf(target.id) } }
                             },
-                            onDeleteForMe = if (target is Message.Deleted) {
+                            onDeleteForMe = if (target is Message.Deleted || target is Message.Call) {
                                 {
                                     closeMessageMenu()
                                     pendingAction = { chatRepository.deleteMessages(chatId, listOf(target.id), forEveryone = false) }
@@ -3075,7 +3359,7 @@ fun ChatScreen(
                             // exist, and only for iMessage's two minutes (or while one is still
                             // going out, which is calling it off) — offering it anywhere else would
                             // promise something iMessage will not do.
-                            onUnsend = if (imessageSender.canUnsend(target)) {
+                            onUnsend = if (target !is Message.Call && imessageSender.canUnsend(target)) {
                                 {
                                     // A grouped bubble stands for several messages. A card stack
                                     // retracts the card on top; the grid bubble retracts all of them.
@@ -3094,7 +3378,7 @@ fun ChatScreen(
                             },
                             // Who has seen it is only a question worth asking about your own
                             // message, and only where there is more than one person to answer for.
-                            onInfo = if (target.mine && target !is Message.Deleted && identity.group && members.isNotEmpty()) {
+                            onInfo = if (target.mine && target !is Message.Deleted && target !is Message.Call && identity.group && members.isNotEmpty()) {
                                 { closeMessageMenu(); pendingAction = { infoTarget = target } }
                             } else {
                                 null
@@ -3245,15 +3529,39 @@ fun ChatScreen(
                     // inset has to be applied here.
                     // Out of the way while a message is picked out — it is behind the blur in
                     // spirit, and it draws over the overlay's scrim, so it fades instead.
-                    val composerAlpha by animateFloatAsState(
-                        targetValue = if (menuTarget != null && !menuClosing) 0f else 1f,
-                        animationSpec = tween(180),
-                        label = "composerFade",
+                    // It stays, and goes out of focus with the conversation instead — the same blur and
+                    // film the header takes, so the bar recedes with everything else behind the menu.
+                    val composerDimmed = menuTarget != null && !menuClosing
+                    // Out of the way for the length of an edit. The field is the thing being typed
+                    // into; a second, disabled input riding the keyboard under it — dimmed to near
+                    // black by the scrim — read as a dark bar stuck under the message. Faded, not
+                    // removed, so the conversation's padding does not change underneath the edit.
+                    val composerShown by animateFloatAsState(
+                        if (editingId != null) 0f else 1f,
+                        tween(EDIT_SCRIM_MS),
+                        label = "composerEditFade",
                     )
+                    val composerBlur by animateDpAsState(if (composerDimmed) 7.dp else 0.dp, tween(240), label = "composerBlur")
+                    val composerScrim by animateFloatAsState(if (composerDimmed) 0.26f else 0f, tween(240), label = "composerScrim")
                     Column(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
-                            .graphicsLayer { alpha = composerAlpha }
+                            // One blur, not two. Clipped to its rectangle and filmed over that
+                            // whole rectangle, the bar read as a second frosted box sitting on the
+                            // overlay's own blur — the clear space around the pill was dimmed twice.
+                            // Unbounded, and the film only where the bar actually drew, it recedes
+                            // into the one blur behind the menu instead.
+                            .blur(composerBlur, BlurredEdgeTreatment.Unbounded)
+                            .graphicsLayer {
+                                compositingStrategy = if (composerScrim > 0f) CompositingStrategy.Offscreen else CompositingStrategy.Auto
+                                alpha = composerShown
+                            }
+                            .drawWithContent {
+                                drawContent()
+                                if (composerScrim > 0f) {
+                                    drawRect(Color.Black.copy(alpha = composerScrim), blendMode = BlendMode.SrcAtop)
+                                }
+                            }
                             .navigationBarsPadding()
                             // Not `imePadding`: the card below the bar already stands in the
                             // keyboard's slot, so only the part of the keyboard it is not under
@@ -3349,6 +3657,13 @@ fun ChatScreen(
                         ChatComposer(
                             // An edit up in the thread owns the keyboard while it lasts.
                             enabled = editingId == null,
+                            // Where the draft's words are, for a send to lift them out of the bar.
+                            draftGeometry = draftGeometry,
+                            // A send in flight has the bar settle back to one line on its own clock,
+                            // so the two move together. See [SendFlight.barResize].
+                            pillResize = if (sendFlight != null || growSend != null || barSettling != null) SendFlight.barResize else null,
+                            // And holds its height until the bubble is actually moving.
+                            holdPill = sendFlight?.started == false || growSend?.started == false,
                             text = composerText,
                             onTextChange = { updated ->
                                 // The marks are carried across the edit before the text is, so the
@@ -3747,6 +4062,19 @@ fun ChatScreen(
                           }
                         }
                     }
+
+                    // The words of a send in flight, over the bar: they never pass behind its glass,
+                    // so they never blur and never move from where they were typed. The fill under
+                    // them is drawn back in with the conversation — see the layer there.
+                    sendFlight?.let { flight ->
+                        SendFlightLayer(
+                            flight = flight,
+                            words = true,
+                            landingNow = { threadState.rowRect(flight.message.id)?.bubbleTop },
+                            myHandles = myHandles,
+                        )
+                    }
+                }
                 }
             }
 
@@ -3762,6 +4090,12 @@ fun ChatScreen(
                 rowTopInRoot = editRow?.top ?: 0f,
                 rowHeight = editRow?.height ?: 0f,
                 backdrop = backdrop,
+                blur = false,
+                // The last row edited, not only the current one: the edit has ended by the time the
+                // scrim starts fading, and the row is fading its own dim out on the same clock. Let
+                // go of the moment the edit ended, the cut closed over a row still dimming itself
+                // and it went dark twice on its way back.
+                liveHole = { (editingId ?: lastEditedId[0])?.let(threadState::liveRowRect) },
             )
           }
 
@@ -3906,7 +4240,7 @@ fun ChatScreen(
             excludeId = chatId,
             onDismiss = { showForwardSheet = false },
             onForward = { target ->
-                val toForward = messages.filter { it.id in selectedIds }
+                val toForward = messages.filter { it.id in selectedIds }.map { it.unsentOriginal() }
                 coroutineScope.launch {
                     imessageSender.forwardMessages(
                         context,

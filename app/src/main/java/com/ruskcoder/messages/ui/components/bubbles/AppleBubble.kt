@@ -31,6 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
@@ -40,7 +41,11 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.unit.toSize
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.material3.ProvideTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.Hyphens
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -60,6 +65,7 @@ import com.ruskcoder.messages.ui.components.ConnectorEnd
 import com.ruskcoder.messages.ui.components.QuoteGap
 import com.ruskcoder.messages.ui.components.TapbackOverlap
 import com.ruskcoder.messages.ui.components.TapbackSize
+import com.ruskcoder.messages.ui.components.tapbackCutout
 import com.ruskcoder.messages.ui.components.EmojiJumboMax
 import com.ruskcoder.messages.ui.components.connectorShift
 import com.ruskcoder.messages.ui.components.drawReplyConnector
@@ -72,6 +78,20 @@ import com.ruskcoder.messages.ui.components.BubbleText
 import com.ruskcoder.messages.ui.components.VoiceMessage
 import com.ruskcoder.messages.ui.components.isFlushMedia
 import com.ruskcoder.messages.ui.components.isBareMedia
+import com.ruskcoder.messages.ui.components.isMaskedMedia
+import com.ruskcoder.messages.ui.components.bleed
+import com.ruskcoder.messages.ui.components.BubbleContentInset
+import com.ruskcoder.messages.ui.components.LocalBubbleInset
+import com.ruskcoder.messages.ui.components.LocalMediaMask
+import com.ruskcoder.messages.ui.components.LocalLinkPreview
+import com.ruskcoder.messages.ui.components.GlassShade
+import com.ruskcoder.messages.ui.components.GLASS_THEIRS_ALPHA
+import com.ruskcoder.messages.ui.components.GlassTheirs
+import com.ruskcoder.messages.ui.components.LocalPhotoWallpaper
+import com.ruskcoder.messages.ui.components.glassOf
+import com.ruskcoder.messages.ui.components.wallpaperGlass
+import com.ruskcoder.messages.ui.components.wallpaperTextStyle
+import androidx.compose.runtime.CompositionLocalProvider
 import com.ruskcoder.messages.ui.theme.LocalChatTheme
 import com.ruskcoder.messages.ui.theme.LocalSettings
 import com.ruskcoder.messages.util.toComposeColor
@@ -173,7 +193,33 @@ private val PaddingHorizontal = 12.dp
 private val PaddingTop = 8.dp
 private const val FONT_SIZE = 16
 private const val LINE_HEIGHT = 21
+
+/** Where an Apple text bubble's words start inside its fill — what a send in flight lines up by. */
+internal val AppleTextInsetX = PaddingHorizontal
+internal val AppleTextInsetY = PaddingTop
+
+/**
+ * How an Apple bubble sets its words, exactly — and so how the send bar sets the draft.
+ *
+ * The two have to lay the same string out identically or a message cannot leave the bar without
+ * rewrapping. The size and leading were already the bubble's own; the rest is pinned here because
+ * the defaults differ between the two: a text field breaks lines one way and a [Text] another, and
+ * the field took no letter spacing from the theme while the bubble took half a point of it — enough
+ * on its own to put a different word at the end of every line.
+ */
+@Composable
+internal fun appleWordsStyle(scale: Float): TextStyle = MaterialTheme.typography.bodyLarge.merge(
+    TextStyle(
+        fontSize = (FONT_SIZE * scale).sp,
+        lineHeight = (LINE_HEIGHT * scale).sp,
+        lineBreak = LineBreak.Simple,
+        hyphens = Hyphens.None,
+    ),
+)
 private val MinWidth = 48.dp
+
+/** How solid the face beside a reference is over a photo wallpaper. */
+private const val QuotedFaceAlpha = 0.6f
 
 private val AppleMine = Color(0xFF3291EF)
 private val AppleTheirs = Color(0xFF26252B)
@@ -195,6 +241,27 @@ fun useAppleBubbleColors(mine: Boolean): BubbleColors {
         else -> BubbleColors(background = if (mine) AppleMine else AppleTheirs, text = Color.White, meta = AppleMeta)
     }
 }
+
+/**
+ * A bubble's fill over a photo wallpaper: translucent, so the blurred photo shows through it — see
+ * [LocalPhotoWallpaper]. Received bubbles also turn a lighter grey than their solid near-black,
+ * which over a photograph reads as a hole rather than as a message. A recoloured conversation keeps
+ * its own colours and only gives up their opacity.
+ */
+@Composable
+fun useAppleGlassFill(mine: Boolean): Color {
+    val base = useAppleBubbleColors(mine).background
+    val plain = LocalChatTheme.current == null && !LocalSettings.current.materialYou
+    return when {
+        mine -> glassOf(base)
+        // Thin, over a photo already darkened by [useAppleGlassShade]: the picture under it decides
+        // how dark the bubble ends up, patch by patch.
+        else -> (if (plain) GlassTheirs else base).copy(alpha = GLASS_THEIRS_ALPHA)
+    }
+}
+
+/** What a received bubble multiplies into the photo under it — see [GlassShade]. Null for yours. */
+fun useAppleGlassShade(mine: Boolean): Color? = if (mine) null else GlassShade
 
 /**
  * The bubble's corner radius cap at a given text scale: a one-line bubble's half-height, plus a
@@ -227,6 +294,12 @@ private const val TailReach = (504f - 379.6f) / 120f
  */
 class AppleTailReserve {
     var height: () -> Dp = { 0.dp }
+
+    /**
+     * The tail's overhang when it hangs inside the bubble's box, as on a flush photo. That box ends
+     * at the tail's tip rather than the straight edge, so the caption has this much further to climb.
+     */
+    var insideBox: () -> Dp = { 0.dp }
 }
 
 private const val TailReserveMs = 260
@@ -287,6 +360,11 @@ fun AppleBubble(
     /** Whether this message wears a reaction, so a named bubble can drop clear of its tapback. */
     hasReactions: Boolean = false,
     /**
+     * The width of the tapback standing on this bubble, while there is one — over a photo the
+     * bubble's glass leaves a ring-wide hole round it. See [tapbackCutout].
+     */
+    tapbackWidth: (() -> Int)? = null,
+    /**
      * Who wrote the message being quoted, where that is someone else in a group.
      *
      * The outline is drawn as the message was: indented past the avatar gutter with that person's
@@ -297,6 +375,11 @@ fun AppleBubble(
     quotedSender: GroupMember? = null,
     /** Where the message this one answers is sitting, when it is a row away — see [MessageBubble]. */
     quotedAnchor: (() -> com.ruskcoder.messages.ui.components.ThreadAnchor?)? = null,
+    /**
+     * The face at the foot of this message's run, in root coordinates, for a received group message
+     * that does not wear one itself. Its end of a connector leaves from there.
+     */
+    runFace: (() -> Rect?)? = null,
     /** Reports the sender's face, so a reply a row below can leave from it. */
     onAvatarLayout: ((LayoutCoordinates?) -> Unit)? = null,
     /**
@@ -334,9 +417,16 @@ fun AppleBubble(
     @Suppress("NAME_SHADOWING")
     val showTail = showTail || forcedTail
     val colors = useAppleBubbleColors(isFromMe)
+    /** Set only while this bubble is half of a send in flight — see [BubblePaint]. */
+    val paint = LocalBubblePaint.current
+    val draftTextWidth = LocalDraftTextWidth.current
+    val onPhoto = LocalPhotoWallpaper.current
+    val glassFill = useAppleGlassFill(isFromMe)
+    val outlined = com.ruskcoder.messages.ui.components.bubbles.LocalBubbleOutlined.current
     // Read here rather than at the draw: it comes from the chat theme, and a draw scope has no
     // composition to ask. See [rememberConnectorInk].
     val connectorInk = rememberConnectorInk()
+    val connectorShade = com.ruskcoder.messages.ui.components.rememberConnectorShade()
     val scale = LocalSettings.current.textScale()
 
     // Derived every recomposition rather than a constant: the text-size setting changes what a
@@ -401,7 +491,14 @@ fun AppleBubble(
     // empty gutter. A reply below one of those has no face to leave from, and has to be told so
     // rather than left aiming at whatever this message reported the last time it had one.
     val hasFace = sender != null && (showTail || forcedAvatar)
-    LaunchedEffect(hasFace) { if (!hasFace) onAvatarLayout?.invoke(null) }
+    LaunchedEffect(hasFace) {
+        if (!hasFace) {
+            onAvatarLayout?.invoke(null)
+            // Forgotten here too, or this row's own end of a line keeps leaving from a face it no
+            // longer draws instead of from the one at the foot of its run.
+            avatarBox = null
+        }
+    }
     // Same for the outline: a row that stops drawing one has to say so, or a reply below it keeps
     // aiming at a reference that is no longer on screen.
     val hasOutline = replyTo != null && !quoteAdjacent
@@ -412,6 +509,12 @@ fun AppleBubble(
     // has no text to read at all.
     val jumbo = if (audio == null && attachment == null) emojiOnlyCount(text) else 0
     val jumboEmoji = jumbo in 1..EmojiJumboMax
+
+    // A picture inside the bubble — one with a caption, or a map — runs to the bubble's edges with
+    // the bubble's outline as its mask, rather than sitting inset in a frame of fill. Same for a
+    // link's card under the words of a message.
+    val mediaMasked = !mediaFlush && isMaskedMedia(attachment)
+    val linkCard = attachment == null && audio == null && !jumboEmoji && LocalLinkPreview.current?.isUseful == true
 
     // The overhang the tail hangs into, below the bubble's straight edge. Reserved under the bubble
     // itself unless the caller has taken it over — see [AppleTailReserve].
@@ -424,6 +527,13 @@ fun AppleBubble(
             if (reserve.targetValue != tailBelow) reserve.animateTo(tailBelow, tween(TailReserveMs, easing = TailReserveEasing))
         }
         tailReserve.height = { reserve.value }
+
+        val tailInside = if (mediaFlush) tailOverflow else 0.dp
+        val inside = remember { Animatable(tailInside, Dp.VectorConverter) }
+        LaunchedEffect(tailInside) {
+            if (inside.targetValue != tailInside) inside.animateTo(tailInside, tween(TailReserveMs, easing = TailReserveEasing))
+        }
+        tailReserve.insideBox = { inside.value }
     }
 
     val bubble: @Composable () -> Unit = {
@@ -445,16 +555,41 @@ fun AppleBubble(
                 // time column opens *beside*, and at the old share a long one ran under the clock
                 // rather than leaving room for it. Yours never had the problem — they move out of
                 // the column's way instead.
-                .bubbleMaxWidth(bubbleWidthFraction(isFromMe))
-                // A flush photo keeps no room under itself for the tail, because its own shape
-                // carries the tail inside the box; every other bubble reserves that overhang.
-                .then(if (tailReserve != null) Modifier else Modifier.padding(bottom = tailBelow))
+                //
+                // Your own words wrap at the send bar's width rather than a share of the row — the
+                // same lines in the bubble as in the bar, so a message can leave the bar without a
+                // word moving. Words only: a picture or a clip has nothing to line up.
+                .then(
+                    if (isFromMe && draftTextWidth > 0 && attachment == null && audio == null && !jumboEmoji) {
+                        Modifier.bubbleTextWidth(draftTextWidth, PaddingHorizontal)
+                    } else {
+                        Modifier.bubbleMaxWidth(bubbleWidthFraction(isFromMe))
+                    },
+                )
                 // Nothing under a flush photo: its tile lays the bubble colour down itself while it
                 // loads and takes it away once the picture arrives, so a transparent PNG does not
                 // come up filled in blue or grey. A jumbo emoji has no ground either: it is drawn
                 // on the conversation itself, with no bubble under it and no tail on it.
                 .then(
-                    if (jumboEmoji || mediaFlush || isBareMedia(attachment)) Modifier else Modifier.bubbleSurface(colors.background, bubbleShape),
+                    when {
+                        jumboEmoji || mediaFlush || isBareMedia(attachment) -> Modifier
+                        // In flight: the fill alone, in whatever colour the flight is at, or nothing.
+                        paint != null -> paint.fill?.let { fill ->
+                            Modifier.drawBehind {
+                                drawOutline(bubbleShape.createOutline(size, layoutDirection, this), fill(colors.background))
+                            }
+                        } ?: Modifier
+                        // Frosted glass over a photo — see [useAppleGlassFill].
+                        onPhoto && !outlined -> Modifier.wallpaperGlass(
+                            glassFill,
+                            bubbleShape,
+                            shade = useAppleGlassShade(isFromMe),
+                            cutout = tapbackWidth?.let { width ->
+                                { size, density -> tapbackCutout(size, width(), isFromMe, density) }
+                            },
+                        )
+                        else -> Modifier.bubbleSurface(colors.background, bubbleShape)
+                    },
                 )
                 // Measured *outside* the bubble's own padding: this is what the corner tapback
                 // positions itself against, and reporting the text's width instead left it floating
@@ -473,7 +608,10 @@ fun AppleBubble(
                         // No minimum width and no bubble padding: the glyph is the message, and a
                         // 48dp tap target around it would put it back in an invisible bubble.
                         jumboEmoji -> Modifier.padding(horizontal = 2.dp, vertical = 2.dp)
-                        else -> Modifier.widthIn(min = MinWidth).padding(horizontal = PaddingHorizontal, vertical = PaddingTop)
+                        else -> Modifier
+                            .then(if (mediaMasked || linkCard) Modifier.clip(bubbleShape) else Modifier)
+                            .widthIn(min = MinWidth)
+                            .padding(horizontal = PaddingHorizontal, vertical = PaddingTop)
                     },
                 ),
             contentAlignment = Alignment.Center,
@@ -493,15 +631,32 @@ fun AppleBubble(
                             audio.onTranscribe,
                             audio.onPlay,
                         )
-                attachment != null -> AttachmentContent(attachment, colors, flush = mediaFlush)
-                else -> BubbleText(
-                    rememberMentionText(text, mentionNames, mentionAccent(isFromMe, colors.text)),
-                    color = colors.text,
-                    fontSize = (FONT_SIZE * scale).sp,
-                    lineHeight = (LINE_HEIGHT * scale).sp,
-                    selectable = selectable,
-                    runs = runs,
-                )
+                attachment != null && mediaFlush -> CompositionLocalProvider(LocalMediaMask provides flushShape) {
+                    AttachmentContent(attachment, colors, flush = true)
+                }
+                attachment != null && mediaMasked -> Box(
+                    modifier = Modifier.bleed(PaddingHorizontal, PaddingHorizontal, PaddingTop, PaddingTop),
+                ) {
+                    AttachmentContent(attachment, colors, masked = true)
+                }
+                attachment != null -> AttachmentContent(attachment, colors)
+                else -> CompositionLocalProvider(
+                    LocalBubbleInset provides if (linkCard) BubbleContentInset(PaddingHorizontal, PaddingTop, PaddingTop) else null,
+                ) {
+                    // The fill half of a flight keeps the words' room and draws none of them.
+                    Box(modifier = if (paint != null && !paint.words) Modifier.graphicsLayer { alpha = 0f } else Modifier) {
+                        ProvideTextStyle(appleWordsStyle(scale)) {
+                            BubbleText(
+                                rememberMentionText(text, mentionNames, mentionAccent(isFromMe, colors.text)),
+                                color = colors.text,
+                                fontSize = (FONT_SIZE * scale).sp,
+                                lineHeight = (LINE_HEIGHT * scale).sp,
+                                selectable = selectable,
+                                runs = runs,
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -558,7 +713,10 @@ fun AppleBubble(
                         ) {
                             Text(
                                 sender.name,
-                                color = colors.meta,
+                                // White over a photo, with a shadow to hold it against the light
+                                // parts — see [LocalPhotoWallpaper].
+                                color = if (onPhoto) Color.White else colors.meta,
+                                style = wallpaperTextStyle(),
                                 fontSize = 12.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -614,7 +772,18 @@ fun AppleBubble(
             // group message dragged the person who wrote it across the screen, and the reply arrow
             // was uncovered beside the block rather than beside the message. The bubble carries the
             // swipe in its own layer instead; everything standing beside it holds still.
-            Box(modifier = Modifier.graphicsLayer { alpha = if (bubbleHidden) 0f else 1f }) { attributed() }
+            //
+            // The room under the tail is kept below the whole attributed row, not under the bubble
+            // inside it. The face is bottom-aligned to the bubble beside it, and padded on the
+            // bubble that room pushed the face a tail's height lower than in the conversation,
+            // where the row's caption line keeps the room instead ([AppleTailReserve]) — so every
+            // face in a focus stack sat lower and jumped as the stack opened. A flush photo keeps
+            // none: its own shape carries the tail inside the box.
+            Box(
+                modifier = Modifier
+                    .then(if (tailReserve != null) Modifier else Modifier.padding(bottom = tailBelow))
+                    .graphicsLayer { alpha = if (bubbleHidden) 0f else 1f },
+            ) { attributed() }
         }
         if (replyTo == null) {
             placed()
@@ -659,11 +828,10 @@ fun AppleBubble(
                         // nothing about this row changes afterwards to prompt a second look.
                         // Reading the revision registers the dependency that fixes it.
                         anchorRevision?.invoke()
+                        val root = quoteBox?.takeIf { it.isAttached }?.positionInRoot()
                         val adjacentBox = if (showPreview) {
                             null
                         } else {
-                            val frame = quoteBox?.takeIf { it.isAttached }
-                            val root = frame?.positionInRoot()
                             quotedAnchor?.invoke()?.takeIf { root != null }?.let { anchor ->
                                 // Every rect together, including the outline — which `copy` used to
                                 // carry through untranslated, leaving one endpoint in root
@@ -680,9 +848,13 @@ fun AppleBubble(
                         // shape is built at rest and slid as one piece afterwards — see
                         // [connectorShift]. Measured while the column is shut, the geometry cannot
                         // depend on how far it happens to be open.
+                        // This row's own face, or — mid-run, where it wears none — the one at
+                        // the foot of its run, which is where every line in the run leaves from.
+                        val ownFace = avatarBox.takeIf { hasFace }
+                            ?: root?.let { r -> runFace?.invoke()?.translate(-r.x, -r.y) }
                         val to = ConnectorEnd(
                             box = bubble,
-                            avatar = avatarBox,
+                            avatar = ownFace,
                             mine = isFromMe,
                             inGroup = inGroup,
                         )
@@ -731,6 +903,7 @@ fun AppleBubble(
                             fromShift = shift.of(from.mine),
                             toShift = shift.of(to.mine),
                             color = connectorInk,
+                            shade = connectorShade,
                         )
                     },
             ) {
@@ -761,9 +934,13 @@ fun AppleBubble(
                                         member = quotedFace,
                                         size = AppleAvatarSize,
                                         labelSize = 12.sp,
-                                        modifier = Modifier.onGloballyPositioned { child ->
-                                            locate(child, shift.full()) { box -> if (box != quotedAvatarBox) quotedAvatarBox = box }
-                                        },
+                                        // Knocked back over a photo: it stands for the person
+                                        // behind a reference, not for someone speaking now.
+                                        modifier = Modifier
+                                            .graphicsLayer { alpha = if (onPhoto) QuotedFaceAlpha else 1f }
+                                            .onGloballyPositioned { child ->
+                                                locate(child, shift.full()) { box -> if (box != quotedAvatarBox) quotedAvatarBox = box }
+                                            },
                                     )
                                 }
                             } else if (sender != null && !quotedMine) {

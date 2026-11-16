@@ -30,4 +30,10 @@ internal object WhisperNative {
      * milliseconds.
      */
     external fun transcribe(handle: Long, samples: FloatArray, threads: Int, language: String?): String?
+
+    /**
+     * The same run as [transcribe], answering with each word on its own line as
+     * `startMs<TAB>endMs<TAB>word` — see [WordTimings]. Null if the run failed.
+     */
+    external fun transcribeWords(handle: Long, samples: FloatArray, threads: Int, language: String?): String?
 }

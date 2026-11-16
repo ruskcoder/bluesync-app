@@ -61,7 +61,12 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -103,6 +108,11 @@ import com.ruskcoder.messages.ui.components.bubbles.useAppleBubbleColors
 import com.ruskcoder.messages.ui.components.bubbles.useGoogleBubbleColors
 import com.ruskcoder.messages.ui.components.bubbles.useWhatsAppBubbleColors
 import com.ruskcoder.messages.ui.theme.LocalSettings
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
 
 /** How far below the bubble's own bottom edge the WhatsApp/Google reaction pill hangs. */
 private val ReactionHang = 10.dp
@@ -115,6 +125,39 @@ val TapbackOverlap = 12.dp
 
 /** Horizontal distance from the bubble's outer edge to the tapback's outer edge. */
 val TapbackInset = 10.dp
+
+/** The clear ring left in the bubble's glass around a tapback over a photo. */
+private val TapbackCutGap = 2.5.dp
+
+/**
+ * The hole a tapback over a photo leaves in the bubble it sits on: the badge's own stadium, a ring's
+ * width larger all round, in the bubble's coordinates — placed by the same numbers that place the
+ * badge, so the two cannot drift apart.
+ *
+ * Off a photo the badge carries a band of the page's colour round itself, which does this job. On a
+ * picture that band was a black ring round nothing, so it went, and the badge sat straight on the
+ * bubble's glass — two patches of the same frosted photo, with no edge between them.
+ */
+internal fun tapbackCutout(bubble: Size, badgeWidthPx: Int, mine: Boolean, density: Density): Path? = with(density) {
+    if (badgeWidthPx <= 0) return null
+    val gap = TapbackCutGap.toPx()
+    val height = TapbackSize.toPx()
+    val width = badgeWidthPx.toFloat()
+    val top = -(TapbackSize - TapbackOverlap).toPx()
+    // On the outer top corner: the left one for yours, the right one for theirs.
+    val left = if (mine) -TapbackInset.toPx() else bubble.width + TapbackInset.toPx() - width
+    Path().apply {
+        addRoundRect(
+            RoundRect(
+                left = left - gap,
+                top = top - gap,
+                right = left + width + gap,
+                bottom = top + height + gap,
+                cornerRadius = CornerRadius(height / 2 + gap),
+            ),
+        )
+    }
+}
 
 /** How far in from the bubble's trailing edge the WhatsApp/Google pill sits. */
 private val PillInset = 12.dp
@@ -307,6 +350,8 @@ fun MessageBubble(
      * cannot be seen from, which falls back to that constant.
      */
     quotedAnchor: (() -> ThreadAnchor?)? = null,
+    /** The face at the foot of this message's run, in root coordinates — see [ThreadRow.runFace]. */
+    runFace: (() -> Rect?)? = null,
     /** Whether the conversation reserves an avatar gutter — see [AppleBubble]. */
     inGroup: Boolean = false,
     /**
@@ -367,7 +412,7 @@ fun MessageBubble(
         return
     }
     if (message is Message.Call) {
-        CallBubble(message)
+        CallBubble(message, bubbleHidden, onBubbleLayout)
         return
     }
     // Whether this row was already a tombstone the first time it was drawn. An unsend that happens
@@ -375,28 +420,32 @@ fun MessageBubble(
     // fading it in every time it scrolls past would animate the history of the conversation at you.
     val bornDeleted = remember { message is Message.Deleted }
     if (message is Message.Deleted) {
-        if (isApple) {
-            // iMessage doesn't leave a bubble behind — it leaves a line in the conversation saying
-            // the message was taken back, centered like a date separator.
-            UnsentNotice(
-                who = if (message.mine) "You" else sender?.name ?: peerName,
-                text = message.text,
-                attachment = message.attachment,
-                animateIn = !bornDeleted,
-                shown = unsentShown,
-                onToggle = onToggleUnsent,
-            )
-        } else {
-            DeletedBubble(
-                mine = message.mine,
-                text = message.text,
-                attachment = message.attachment,
-                bubbleType = bubbleType,
-                animateIn = !bornDeleted,
-                onBubbleLayout = onBubbleLayout,
-                shown = unsentShown,
-                onToggle = onToggleUnsent,
-            )
+        // Invisible while a long press has it lifted, since the overlay is drawing it by then.
+        Box(modifier = Modifier.graphicsLayer { alpha = if (bubbleHidden) 0f else 1f }) {
+            if (isApple) {
+                // iMessage doesn't leave a bubble behind — it leaves a line in the conversation saying
+                // the message was taken back, centered like a date separator.
+                UnsentNotice(
+                    who = if (message.mine) "You" else sender?.name ?: peerName,
+                    text = message.text,
+                    attachment = message.attachment,
+                    animateIn = !bornDeleted,
+                    onBubbleLayout = onBubbleLayout,
+                    shown = unsentShown,
+                    onToggle = onToggleUnsent,
+                )
+            } else {
+                DeletedBubble(
+                    mine = message.mine,
+                    text = message.text,
+                    attachment = message.attachment,
+                    bubbleType = bubbleType,
+                    animateIn = !bornDeleted,
+                    onBubbleLayout = onBubbleLayout,
+                    shown = unsentShown,
+                    onToggle = onToggleUnsent,
+                )
+            }
         }
         return
     }
@@ -463,6 +512,8 @@ fun MessageBubble(
         if (next != bubbleInRow) bubbleInRow = next
     }
     val hasReactions = reactions.isNotEmpty()
+    /** The tapback's measured width, for the hole a bubble over a photo leaves for it. */
+    val tapbackWidth = remember { mutableIntStateOf(0) }
     val stickers = LocalStickers.current[message.id].orEmpty()
     // Every bubble in the conversation is somewhere a sticker can be dropped.
     val stickerTargets = LocalStickerTargets.current
@@ -645,12 +696,15 @@ fun MessageBubble(
                         onBubbleLayout = captureLayout, selectable = selectable, edited = message.edited(),
                     )
                     BubbleStyle.APPLE -> AppleBubble(
+                        // The badge's width while one stands on this bubble, for the hole its glass
+                        // leaves round it over a photo.
+                        tapbackWidth = if (hasReactions) ({ tapbackWidth.intValue }) else null,
                         isFromMe = message.mine, showTail = isLastInRun, isFirstInRun = isFirstInRun, text = text, replyTo = replyTo,
                         audio = audio, attachment = attachment, sender = sender, mentionNames = mentionNames, runs = runs, onBubbleLayout = captureLayout, revealX = revealX,
                         // The message's own quote, not the one being drawn: hiding it must not move the
                         // bubble, or a message lifted into an overlay sits differently from its row.
                         hasQuote = message.replyTo() != null, quoteAdjacent = quoteAdjacent, splitTop = splitTop, splitBottom = splitBottom, threadEnd = threadEnd, bubbleHidden = bubbleHidden, hasReactions = hasReactions, selectable = selectable,
-                        quotedSender = quotedSender, quotedAnchor = quotedAnchor, onAvatarLayout = onAvatarLayout, inGroup = inGroup, drawConnector = drawConnector, forcedAvatar = forcedAvatar, forcedTail = forcedTail,
+                        quotedSender = quotedSender, quotedAnchor = quotedAnchor, runFace = runFace, onAvatarLayout = onAvatarLayout, inGroup = inGroup, drawConnector = drawConnector, forcedAvatar = forcedAvatar, forcedTail = forcedTail,
                         targetIsOutline = targetIsOutline, onOutlineLayout = onOutlineLayout, anchorRevision = anchorRevision,
                         tailReserve = tailReserve,
                     )
@@ -684,6 +738,7 @@ fun MessageBubble(
                             myHandles = myHandles,
                             mine = message.mine,
                             onClick = onReactionsClick,
+                            onWidth = { tapbackWidth.intValue = it },
                             modifier = Modifier
                                 .align(if (message.mine) Alignment.TopStart else Alignment.TopEnd)
                                 .graphicsLayer { alpha = extrasAlpha }
@@ -743,8 +798,8 @@ fun MessageBubble(
         if (message.verificationFailed()) {
             Text(
                 "Sender verification failed",
-                color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.labelSmall,
+                color = onWallpaper(MaterialTheme.colorScheme.error),
+                style = wallpaperTextStyle(MaterialTheme.typography.labelSmall),
                 modifier = Modifier
                     .align(if (message.mine) Alignment.End else Alignment.Start)
                     .graphicsLayer { alpha = extrasAlpha }
@@ -896,6 +951,8 @@ private fun AppleTapback(
     myHandles: Set<String>,
     mine: Boolean,
     onClick: (() -> Unit)?,
+    /** Told the badge's width, so a bubble over a photo can leave a hole for it — see [tapbackCutout]. */
+    onWidth: (Int) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     // A tapback is coloured by *who put it there*, not by whose message it landed on: one you
@@ -905,6 +962,11 @@ private fun AppleTapback(
     val ours = reactions.any { it.isMine(myHandles) }
     val tapbackColors = useAppleBubbleColors(mine = ours)
     val tapbackBorder = MaterialTheme.colorScheme.background
+    // Over a photo the badge is glass like the bubbles, ringed in the same grey hairline rather than
+    // the page-coloured band, which on a picture is a black ring round nothing.
+    val onPhoto = LocalPhotoWallpaper.current
+    val tapbackGlass = com.ruskcoder.messages.ui.components.bubbles.useAppleGlassFill(mine = ours)
+    val tapbackShape = RoundedCornerShape(TapbackSize / 2)
     SettleIn(settleKey = settleKey, animateSettle = animateSettle, visible = visible, onGone = onGone, modifier = modifier, content = {
         // No trailing bead. iMessage draws two shrinking circles below its tapback; at this size
         // they read as a speck of dirt on the bubble rather than as part of the badge.
@@ -916,9 +978,15 @@ private fun AppleTapback(
             modifier = Modifier
                 .height(TapbackSize)
                 .widthIn(min = TapbackSize)
-                .clip(RoundedCornerShape(TapbackSize / 2))
-                .background(tapbackColors.background)
-                .border(2.dp, tapbackBorder, RoundedCornerShape(TapbackSize / 2))
+                .onSizeChanged { onWidth(it.width) }
+                // Ahead of the clip, so the hairline is drawn whole rather than with its outer half
+                // cut away by it. A heavier shade than any bubble's, yours or theirs, so the badge
+                // reads as darker than the message it is set down on.
+                .then(if (onPhoto) Modifier.wallpaperGlass(tapbackGlass, tapbackShape, shade = TapbackGlassShade) else Modifier)
+                .clip(tapbackShape)
+                .then(
+                    if (onPhoto) Modifier else Modifier.background(tapbackColors.background).border(2.dp, tapbackBorder, tapbackShape),
+                )
                 .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
                 .padding(horizontal = 7.dp),
         ) {
@@ -952,7 +1020,9 @@ private fun SystemNotice(text: String, plain: Boolean = false) {
     Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 6.dp), horizontalArrangement = Arrangement.Center) {
         Text(
             text,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            // Only the bare line goes white over a photo; the pill keeps its own ground.
+            color = if (plain) onWallpaper(MaterialTheme.colorScheme.onSurfaceVariant) else MaterialTheme.colorScheme.onSurfaceVariant,
+            style = if (plain) wallpaperTextStyle() else androidx.compose.material3.LocalTextStyle.current,
             fontSize = 12.sp,
             textAlign = TextAlign.Center,
             modifier = if (plain) {
@@ -981,6 +1051,7 @@ private fun UnsentNotice(
     text: String,
     attachment: Attachment?,
     animateIn: Boolean,
+    onBubbleLayout: ((LayoutCoordinates) -> Unit)?,
     shown: Boolean,
     onToggle: (() -> Unit)?,
 ) {
@@ -994,11 +1065,14 @@ private fun UnsentNotice(
         // The notice keeps its own generous inset, the way a date separator does.
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp),
+            modifier = Modifier
+                .padding(horizontal = 24.dp, vertical = 6.dp)
+                .onGloballyPositioned { onBubbleLayout?.invoke(it) },
         ) {
             Text(
                 "$who unsent a message",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = onWallpaper(MaterialTheme.colorScheme.onSurfaceVariant),
+                style = wallpaperTextStyle(),
                 fontSize = 12.sp,
                 textAlign = TextAlign.Center,
             )
@@ -1021,10 +1095,11 @@ private fun ShowUnsentLink(text: String, attachment: Attachment?, shown: Boolean
     // neither, and offering to show nothing is worse than not offering.
     if (onToggle == null || !canRevealUnsent(text, attachment)) return
     // The conversation's own colour where it has one, so the link reads as part of this thread.
-    val accent = LocalChatTheme.current?.mine ?: MaterialTheme.colorScheme.secondary
+    val accent = onWallpaper(LocalChatTheme.current?.mine ?: MaterialTheme.colorScheme.secondary)
     Text(
         if (shown) "Hide" else "Show",
         color = accent,
+        style = wallpaperTextStyle(),
         fontSize = 12.sp,
         fontWeight = FontWeight.SemiBold,
         modifier = Modifier
@@ -1054,7 +1129,10 @@ fun canRevealUnsent(text: String, attachment: Attachment?): Boolean = text.isNot
  * inserted into it.
  */
 @Composable
-fun UnsentReveal(text: String, attachment: Attachment?, shown: Boolean, mine: Boolean, time: String) {
+fun UnsentReveal(text: String, attachment: Attachment?, shown: Boolean, mine: Boolean, time: String, onLongPress: () -> Unit) {
+    val haptics = LocalHapticFeedback.current
+    val hapticsEnabled = LocalSettings.current.haptics
+    val currentOnLongPress by rememberUpdatedState(onLongPress)
     AnimatedVisibility(
         visible = shown && canRevealUnsent(text, attachment),
         enter = fadeIn() + expandVertically(),
@@ -1063,8 +1141,21 @@ fun UnsentReveal(text: String, attachment: Attachment?, shown: Boolean, mine: Bo
         // The conversation's own bubble, outlined. It was a message, and the only thing that
         // stopped being true about it is that it is still there — so it is drawn by the same
         // composable, which is what keeps its shape, padding and text size exactly a message's.
+        //
+        // It sits outside the row's gestures, so it answers the long press itself: this is the
+        // thing a finger goes for when what it wants is the picture being shown.
         Row(
-            modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 6.dp)
+                .pointerInput(Unit) {
+                    detectTapGestures(
+                        onLongPress = {
+                            if (hapticsEnabled) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            currentOnLongPress()
+                        },
+                    )
+                },
             horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start,
         ) {
             OutlinedBubble(text = text, attachment = attachment, mine = mine, time = time)

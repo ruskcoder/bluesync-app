@@ -14,6 +14,7 @@ import androidx.compose.material.icons.automirrored.outlined.Message
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.DonutSmall
 import androidx.compose.material.icons.outlined.Groups
+import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material.icons.outlined.RecordVoiceOver
@@ -23,6 +24,8 @@ import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.VpnKey
 import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material.icons.rounded.LaptopMac
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -71,7 +74,15 @@ fun SettingsHomeScreen(
         device = runCatching { imessageService.hardware()?.details() }.getOrNull()
     }
 
-    SettingsPage(title = "Settings", onBack = onBack) {
+    SettingsPage(
+        title = "Settings",
+        onBack = onBack,
+        actions = {
+            IconButton(onClick = { onNavigate("findmy") }) {
+                Icon(Icons.Outlined.LocationOn, contentDescription = "Find My")
+            }
+        },
+    ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth().padding(24.dp)) {
             Avatar(
                 initials = settings.displayInitials(),

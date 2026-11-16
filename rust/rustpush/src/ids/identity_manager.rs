@@ -974,7 +974,9 @@ impl IdentityResource {
         let (sender, receiver) =
             tokio::sync::broadcast::channel(message_targets.len());
 
-        let mut progress = receiver.resubscribe();
+        // Raised by the job once every batch has been accepted by APS — the point at which the
+        // message is genuinely on its way and the caller can be told so.
+        let (accepted_tx, mut accepted_rx) = tokio::sync::watch::channel(false);
 
         let since_the_epoch = duration_since_epoch();
 
@@ -986,33 +988,32 @@ impl IdentityResource {
             status: sender,
             topic,
             sent_timestamp: since_the_epoch.as_millis() as u64,
+            accepted: accepted_tx,
         };
 
         let mut job_spawned = tokio::spawn(job.send_targets(message_targets, 0));
 
-        let mut received = false;
+        // No deadline of its own. This used to give the job fifteen seconds to see a delivery
+        // receipt and then abort it, which on a slow or reconnecting socket killed sends that APS
+        // had already accepted — the recipient got the message, and this side said "Send timeout".
+        // Every wait inside the job is bounded on its own (the APS ack, the reconnect, the HTTP
+        // calls), so it either reaches APS or fails with a real error.
         let mut checked = false;
+        let mut watching = true;
         loop {
             select! {
                 finished = &mut job_spawned => {
                     finished.unwrap()?;
                     checked = true;
-                    received = true; // for no confirm items
                     break; // Done
                 },
-                _prog = progress.recv() => {
-                    received = true;
+                accepted = accepted_rx.wait_for(|v| *v), if watching => {
+                    if accepted.is_ok() { break }
+                    // The job dropped its side without accepting: it is finishing, and the
+                    // branch above will report how.
+                    watching = false;
                 },
-                _time = tokio::time::sleep(Duration::from_millis(if received { 500 } else { 15000 })) => {
-                    break;
-                }
             }
-        }
-
-        if !received {
-            debug!("Not received");
-            job_spawned.abort();
-            return Err(PushError::SendTimedOut)
         }
 
         Ok(SendJob {
@@ -1108,6 +1109,7 @@ struct InnerSendJob {
     pub status: tokio::sync::broadcast::Sender<(DeliveryHandle, SendResult)>,
     pub topic: &'static str,
     pub sent_timestamp: u64,
+    pub accepted: tokio::sync::watch::Sender<bool>,
 }
 
 impl InnerSendJob {
@@ -1188,6 +1190,7 @@ impl InnerSendJob {
 
             self.conn.send_message(apns_topic, value, Some(msg_id)).await?
         }
+        self.accepted.send_replace(true);
 
         if !message.no_response {
             let mut remain_targets = targets;

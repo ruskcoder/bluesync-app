@@ -1,6 +1,14 @@
 package com.ruskcoder.messages.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
+import androidx.compose.ui.unit.offset
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -81,6 +89,8 @@ fun isEdgeToEdge(attachment: Attachment): Boolean = when (attachment) {
     // has moved past is a one-line summary rather than a board, and an invite whose picture has
     // not arrived has nothing to go edge to edge with.
     is Attachment.GameInvite -> !attachment.superseded && !attachment.previewPath.isNullOrBlank()
+    // The map runs to the bubble's edges, and the card paints its own ground under the name.
+    is Attachment.LocationShare -> true
     else -> false
 }
 
@@ -119,6 +129,48 @@ fun isBareMedia(attachment: Attachment?): Boolean =
  */
 fun isGenmoji(attachment: Attachment?): Boolean =
     attachment is Attachment.Image && attachment.genmoji != null
+
+/**
+ * True for media drawn inside a bubble that should run to that bubble's edges: a photo or video with
+ * a caption or a quote, a map, a game board. The bubble is the clipping mask; the picture is not
+ * inset in it with a frame of fill around it.
+ */
+fun isMaskedMedia(attachment: Attachment?): Boolean =
+    attachment != null && isEdgeToEdge(attachment) && !isBareMedia(attachment)
+
+/**
+ * The outline a flush picture has been clipped to: the bubble's own shape, tail and all.
+ *
+ * Provided by the bubble around a flush picture so the tile can trace that same outline while it
+ * has nothing to show. A tile with no mask around it traces a plain rounded rectangle.
+ */
+val LocalMediaMask = compositionLocalOf<Shape?> { null }
+
+/** How far inside its bubble a piece of content is laid out, so a card in it can reach the edges. */
+data class BubbleContentInset(val horizontal: Dp, val top: Dp, val bottom: Dp)
+
+/** The inset of the bubble being drawn, or null where there is no bubble to bleed out to. */
+val LocalBubbleInset = compositionLocalOf<BubbleContentInset?> { null }
+
+/**
+ * Lays the content out past its parent's padding by the given amounts, so it reaches the edges the
+ * padding was keeping it from. The parent still sees the size it would have without the bleed, so
+ * nothing around it moves — the bubble just has to clip to its shape for the overhang to be masked.
+ */
+fun Modifier.bleed(start: Dp, end: Dp, top: Dp, bottom: Dp): Modifier = layout { measurable, constraints ->
+    val h = (start + end).roundToPx()
+    val v = (top + bottom).roundToPx()
+    val placeable = measurable.measure(constraints.offset(h, v))
+    layout(constraints.constrainWidth(placeable.width - h), constraints.constrainHeight(placeable.height - v)) {
+        placeable.place(-start.roundToPx(), -top.roundToPx())
+    }
+}
+
+/** The colour a group's tiles outline themselves in while their pictures have not drawn. */
+val LocalMediaOutline = compositionLocalOf { Color.White.copy(alpha = 0.5f) }
+
+/** How thick the outline is that stands in for a picture that will not draw. */
+private val MissingOutline = 1.5.dp
 
 /**
  * How far from square a media tile is allowed to get.
@@ -166,17 +218,23 @@ private val SendingFilm = Color.Black.copy(alpha = 0.55f)
 
 /** Dispatches to a per-kind renderer. */
 @Composable
-fun AttachmentContent(attachment: Attachment, colors: BubbleColors, flush: Boolean = false) {
+fun AttachmentContent(
+    attachment: Attachment,
+    colors: BubbleColors,
+    flush: Boolean = false,
+    /** The bubble is already clipping this to its shape, so the tile must not round itself inside it. */
+    masked: Boolean = flush,
+) {
     val transfer = LocalAttachmentTransfer.current
     if (transfer == null) {
-        AttachmentBody(attachment, colors, flush)
+        AttachmentBody(attachment, colors, flush, masked)
         return
     }
     // The picture stays exactly where it is and is darkened, not replaced by a placeholder: what is
     // being sent is the thing you are looking at, and swapping it for a grey box while it uploads
     // loses the only confirmation you have that the right file was picked.
     Box(contentAlignment = Alignment.Center) {
-        AttachmentBody(attachment, colors, flush)
+        AttachmentBody(attachment, colors, flush, masked)
         Box(modifier = Modifier.matchParentSize().background(SendingFilm))
         SendingOverlay(transfer)
     }
@@ -226,7 +284,7 @@ private fun SendingOverlay(transfer: TransferProgress) {
 }
 
 @Composable
-private fun AttachmentBody(attachment: Attachment, colors: BubbleColors, flush: Boolean) {
+private fun AttachmentBody(attachment: Attachment, colors: BubbleColors, flush: Boolean, masked: Boolean) {
     when (attachment) {
         is Attachment.Image -> if (attachment.genmoji != null) GenmojiGlyph(attachment, colors)
         else if (attachment.sticker) StickerTile(attachment, colors) else MediaTile(
@@ -237,6 +295,7 @@ private fun AttachmentBody(attachment: Attachment, colors: BubbleColors, flush: 
             caption = attachment.caption,
             colors = colors,
             flush = flush,
+            masked = masked,
         )
         is Attachment.Video -> MediaTile(
             uri = attachment.uri,
@@ -250,13 +309,16 @@ private fun AttachmentBody(attachment: Attachment, colors: BubbleColors, flush: 
             playable = true,
             durationMs = attachment.durationMs,
             flush = flush,
+            masked = masked,
         )
         is Attachment.File -> FileRow(attachment, colors)
         is Attachment.Location -> AttachmentRow(Icons.Default.PinDrop, attachment.label ?: "Location", colors)
+        is Attachment.LocationShare -> LocationShareCard(attachment, attachment.senderHandle == null, colors)
         is Attachment.ContactCard -> AttachmentRow(Icons.Default.Person, attachment.name, colors, attachment.phone)
-        is Attachment.GameInvite -> GameInviteTile(attachment, colors, flush)
-        is Attachment.MediaGroup ->
+        is Attachment.GameInvite -> GameInviteTile(attachment, colors, flush, masked)
+        is Attachment.MediaGroup -> androidx.compose.runtime.CompositionLocalProvider(LocalMediaOutline provides colors.background) {
             if (LocalSettings.current.multiMediaStyle == MultiMediaStyle.STACK) MediaCardStack(attachment) else MediaGroupBubble(attachment)
+        }
         // Never reached in a conversation: a poll is drawn in place of the bubble entirely, not as
         // a tile inside one — see [PollCard]. This is what a surface that has a poll and no poll
         // state shows, which is a chat-list preview or a forward sheet.
@@ -276,7 +338,7 @@ private fun AttachmentBody(attachment: Attachment, colors: BubbleColors, flush: 
  * launch), since a bubble tap here would collide with the thread's own tap-to-show-time gesture.
  */
 @Composable
-private fun GameInviteTile(attachment: Attachment.GameInvite, colors: BubbleColors, flush: Boolean) {
+private fun GameInviteTile(attachment: Attachment.GameInvite, colors: BubbleColors, flush: Boolean, masked: Boolean) {
     // A turn the game has since moved past. Drawn as a line rather than a board: the exchange
     // stays legible as having happened without a column of near-identical pictures burying
     // whatever else was being said. See MessageThread's collapse pass.
@@ -330,6 +392,7 @@ private fun GameInviteTile(attachment: Attachment.GameInvite, colors: BubbleColo
             caption = null,
             colors = colors,
             flush = flush,
+            masked = masked,
         )
         // The name and the game's own status line, over the bottom of the board.
         //
@@ -391,31 +454,42 @@ private fun MediaTile(
      * second time inside that.
      */
     flush: Boolean = false,
+    /** Clipped by the bubble around it, so no rounding of its own; [flush] implies it. */
+    masked: Boolean = flush,
 ) {
-    // The ground and the icon are only there until the picture arrives. Left underneath, a PNG with
-    // transparency in it showed them through its empty parts — the conversation's blue or grey
-    // filling in around a cut-out that was sent without any background at all.
+    // Until the picture arrives — or if it never does — the tile is an outline in the bubble's own
+    // colour with an icon inside, and no fill. A filled grey tile read as a broken picture, and left
+    // underneath a transparent PNG it showed through the empty parts as a coloured ground the sender
+    // never put there.
     var loaded by remember(uri) { mutableStateOf(false) }
+    val mask = LocalMediaMask.current
+    val tileShape = RoundedCornerShape(14.dp)
     Column {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(min = 180.dp)
                 .aspectRatio(aspect)
-                .then(if (flush) Modifier else Modifier.clip(RoundedCornerShape(14.dp)))
+                .then(if (masked) Modifier else Modifier.clip(tileShape))
                 .then(
                     when {
                         loaded -> Modifier
-                        // A flush tile has no bubble under it, so it lays down the bubble's own
-                        // colour to stand in for one while it waits.
-                        flush -> Modifier.background(colors.background).background(colors.text.copy(alpha = 0.14f))
-                        else -> Modifier.background(colors.text.copy(alpha = 0.14f))
+                        // Drawn twice as thick: the bubble's clip takes the outer half of the stroke.
+                        flush -> Modifier.border(MissingOutline * 2, colors.background, mask ?: RectangleShape)
+                        // Inside a bubble's fill already, which is its own outline.
+                        masked -> Modifier
+                        else -> Modifier.border(MissingOutline, colors.background, tileShape)
                     },
                 ),
             contentAlignment = Alignment.Center,
         ) {
             if (!loaded) {
-                Icon(fallbackIcon, contentDescription = fallbackLabel, tint = colors.text.copy(alpha = 0.75f), modifier = Modifier.size(34.dp))
+                Icon(
+                    fallbackIcon,
+                    contentDescription = fallbackLabel,
+                    tint = if (masked && !flush) colors.text.copy(alpha = 0.7f) else colors.background,
+                    modifier = Modifier.size(34.dp),
+                )
             }
             if (uri.isNotBlank()) {
                 MediaThumbnail(

@@ -9,6 +9,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /** What the bubble should be showing about a clip's transcript right now. */
 enum class TranscriptionState {
@@ -84,7 +86,11 @@ class VoiceTranscriptions(
         scope.launch {
             try {
                 when (val result = transcriber.transcribe(message.uri)) {
-                    is VoiceTranscriber.Result.Text -> chats.setTranscript(message.id, result.text)
+                    is VoiceTranscriber.Result.Text -> {
+                        chats.setTranscript(message.id, result.text)
+                        // Fresh times were written beside the clip; let the next play read them.
+                        _timings.update { it - message.uri }
+                    }
                     // Stored as an answer of its own. Left unset it would look untranscribed, and
                     // the button would invite you to spend another few seconds finding out the
                     // same nothing.
@@ -104,6 +110,43 @@ class VoiceTranscriptions(
                 _failed.update { it + message.id }
             } finally {
                 _running.update { it - message.id }
+            }
+        }
+    }
+
+    private val _timings = MutableStateFlow<Map<String, List<TimedWord>>>(emptyMap())
+
+    /** Word times by clip uri, for the clips that have been asked about and have them. */
+    val timings: StateFlow<Map<String, List<TimedWord>>> = _timings.asStateFlow()
+
+    /** Clips whose times are being worked out, so a second press does not start a second run. */
+    private val timing = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    /**
+     * Makes sure the word times for a playing clip are on hand.
+     *
+     * Read from beside the clip when they are there. A clip transcribed before times were kept has
+     * none, so it is run through the model again, quietly — the transcript already on the message
+     * is left as it is, and the words light up once the run lands.
+     */
+    fun ensureTimings(uri: String, hasTranscript: Boolean) {
+        if (uri.isBlank() || uri in _timings.value) return
+        if (!timing.add(uri)) return
+        scope.launch {
+            try {
+                val stored = withContext(Dispatchers.IO) { WordTimings.load(uri) }
+                if (stored != null) {
+                    _timings.update { it + (uri to stored) }
+                    return@launch
+                }
+                if (!hasTranscript || !transcriber.isSupported) return@launch
+                transcriber.transcribe(uri)
+                val fresh = withContext(Dispatchers.IO) { WordTimings.load(uri) } ?: return@launch
+                _timings.update { it + (uri to fresh) }
+            } catch (e: Exception) {
+                Log.w(TAG, "could not time the words of $uri", e)
+            } finally {
+                timing.remove(uri)
             }
         }
     }

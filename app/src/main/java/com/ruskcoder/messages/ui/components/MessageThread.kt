@@ -1,6 +1,9 @@
 package com.ruskcoder.messages.ui.components
 
 import androidx.compose.animation.core.Animatable
+import kotlinx.coroutines.flow.first
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -57,6 +60,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.TransformOrigin
@@ -371,6 +375,46 @@ class MessageThreadState(val listState: LazyListState) {
     internal var forcedTails: Set<String> = emptySet()
     internal var forcedAvatars: Set<String> = emptySet()
 
+    /**
+     * Which message wears the face for each received message in a group — the foot of its run.
+     * See [ThreadRow.runFace]. A connector to or from anywhere in a run leaves from that one face.
+     */
+    internal var runFaces: Map<String, String> = emptyMap()
+
+    /** The face a connector to or from this message leaves from: its run's, wherever that is. */
+    fun faceRect(messageId: String): Rect? {
+        val face = runFaces[messageId] ?: messageId
+        return avatarRects[face]?.translate(0f, drift(face))
+    }
+
+    /**
+     * A row that has scrolled out of the list, still standing in for itself.
+     *
+     * The list disposes a row the moment it leaves the screen, and a connector reaching for it used
+     * to lose its other end there and vanish mid-scroll — a line running off the top of the screen
+     * is still a line. So its last readings are kept, pinned to a row that is still on screen: the
+     * whole list scrolls as one, so wherever that row has got to, the gone one is the same distance
+     * from it as when it left.
+     */
+    private class Ghost(val buddy: String, val buddyTop: Float)
+
+    private val ghosts = mutableMapOf<String, Ghost>()
+
+    /** How far a scrolled-away row has travelled since it was last measured. 0 for a live one. */
+    private fun drift(messageId: String): Float {
+        val ghost = ghosts[messageId] ?: return 0f
+        val buddy = bubbleRects[ghost.buddy] ?: return 0f
+        return buddy.top - ghost.buddyTop
+    }
+
+    /** Moves a ghost's kept readings by [dy], so it can be pinned to a different row. */
+    private fun shiftKept(messageId: String, dy: Float) {
+        if (dy == 0f) return
+        bubbleRects[messageId]?.let { bubbleRects[messageId] = it.translate(0f, dy) }
+        avatarRects[messageId]?.let { avatarRects[messageId] = it.translate(0f, dy) }
+        outlineRects[messageId]?.let { outlineRects[messageId] = it.translate(0f, dy) }
+    }
+
     /** Whether this message's row wears a tail only because a reply below it points at it. */
     fun wearsForcedTail(messageId: String): Boolean = messageId in forcedTails
 
@@ -393,13 +437,34 @@ class MessageThreadState(val listState: LazyListState) {
     var placedRevision by mutableIntStateOf(0)
         private set
 
+    /**
+     * Whether a reading is news to the connectors aiming at it: the first one, a change of size, or
+     * a move that is not just the whole list scrolling.
+     *
+     * A bubble that shifts relative to its neighbours with nothing scrolling — a send growing in,
+     * a tail changing the room under a message — leaves every connector drawn off the old reading
+     * too long or too short, and nothing else would tell them to look again. Mid-scroll the rows
+     * all move together and the relative geometry is unchanged, so those are left alone; the end
+     * of the scroll bumps the revision once instead (see the thread's effect on it).
+     */
+    private fun moved(old: Rect?, new: Rect): Boolean =
+        old == null || old.size != new.size ||
+            (old.topLeft != new.topLeft && !listState.isScrollInProgress)
+
+    /** Called when a scroll comes to rest, so connectors re-read anything that moved during it. */
+    internal fun settled() {
+        placedRevision++
+    }
+
     internal fun place(messageId: String, rect: ThreadRowRect) {
         rows[messageId] = rect.copy(bubbleTop = bubbleTops[messageId] ?: rect.top)
     }
 
     /** Where the bubble itself landed, which is not where its row starts. */
     internal fun placeBubble(messageId: String, box: Rect, mine: Boolean) {
-        if (bubbleRects.put(messageId, box) == null) placedRevision++
+        // Back on screen: its own readings are live again.
+        ghosts.remove(messageId)
+        if (moved(bubbleRects.put(messageId, box), box)) placedRevision++
         bubbleTops[messageId] = box.top
         mineFlags[messageId] = mine
         rows[messageId]?.let { rows[messageId] = it.copy(bubbleTop = box.top) }
@@ -407,22 +472,15 @@ class MessageThreadState(val listState: LazyListState) {
 
     /** Where the sender's face landed beside a received group message; absent everywhere else. */
     internal fun placeAvatar(messageId: String, box: Rect?) {
-        val had = avatarRects.containsKey(messageId)
-        if (box == null) avatarRects.remove(messageId) else avatarRects[messageId] = box
-        if (had != (box != null)) placedRevision++
+        val old = if (box == null) avatarRects.remove(messageId) else avatarRects.put(messageId, box)
+        if ((old != null) != (box != null) || (box != null && moved(old, box))) placedRevision++
     }
 
     /** Where this row's outline reference landed, for a reply below it to aim at. */
     internal fun placeOutline(messageId: String, box: Rect?, mine: Boolean) {
-        val had = outlineRects.containsKey(messageId)
-        if (box == null) {
-            outlineRects.remove(messageId)
-            outlineMine.remove(messageId)
-        } else {
-            outlineRects[messageId] = box
-            outlineMine[messageId] = mine
-        }
-        if (had != (box != null)) placedRevision++
+        val old = if (box == null) outlineRects.remove(messageId) else outlineRects.put(messageId, box)
+        if (box == null) outlineMine.remove(messageId) else outlineMine[messageId] = mine
+        if ((old != null) != (box != null) || (box != null && moved(old, box))) placedRevision++
     }
 
     /**
@@ -433,19 +491,39 @@ class MessageThreadState(val listState: LazyListState) {
      * the one case where there is genuinely nothing to measure.
      */
     fun anchorRect(messageId: String): ThreadAnchor? {
-        val bubble = bubbleRects[messageId] ?: return null
+        val dy = drift(messageId)
+        val bubble = bubbleRects[messageId]?.translate(0f, dy) ?: return null
         return ThreadAnchor(
             bubble = bubble,
-            avatar = avatarRects[messageId],
+            avatar = faceRect(messageId),
             mine = mineFlags[messageId] ?: false,
-            outline = outlineRects[messageId],
+            outline = outlineRects[messageId]?.translate(0f, dy),
             outlineMine = outlineMine[messageId] ?: false,
         )
     }
 
     internal fun forget(messageId: String) {
         rows.remove(messageId)
+        coordinates.remove(messageId)
         bubbleTops.remove(messageId)
+        // Anything pinned to this row has to be re-pinned before it goes: settle where each one is
+        // now, then hang it off a row that is still on screen.
+        val live = bubbleRects.keys.firstOrNull { it != messageId && it !in ghosts }
+        if (live == null || bubbleRects[messageId] == null) {
+            ghosts.keys.toList().forEach(::drop)
+            drop(messageId)
+            return
+        }
+        ghosts.entries.filter { it.value.buddy == messageId || it.key == messageId }.forEach { (id, _) ->
+            shiftKept(id, drift(id))
+            ghosts[id] = Ghost(live, bubbleRects.getValue(live).top)
+        }
+        ghosts[messageId] = Ghost(live, bubbleRects.getValue(live).top)
+    }
+
+    /** Lets go of a row's readings altogether. */
+    private fun drop(messageId: String) {
+        ghosts.remove(messageId)
         if (bubbleRects.remove(messageId) != null) placedRevision++
         avatarRects.remove(messageId)
         mineFlags.remove(messageId)
@@ -491,6 +569,27 @@ class MessageThreadState(val listState: LazyListState) {
      */
     var editingRow by mutableStateOf<ThreadRowRect?>(null)
         internal set
+
+    /**
+     * Each laid-out row's own coordinates, for asking where it is at the moment of asking.
+     *
+     * [rows] is a reading taken after a layout and published a frame later, which is fine for
+     * aiming a flight and wrong for anything drawn in step with the row: the edit's scrim, cut
+     * around the row being rewritten, trailed it by a frame whenever the row moved and left a strip
+     * dimmed twice on one side of it and not at all on the other. Coordinates are live — asked at
+     * draw time, they answer for the layout that frame has just done.
+     */
+    private val coordinates = HashMap<String, LayoutCoordinates>()
+
+    internal fun placeCoordinates(messageId: String, at: LayoutCoordinates) {
+        coordinates[messageId] = at
+    }
+
+    /** Where this row is right now, in root coordinates, or null when it is not laid out. */
+    fun liveRowRect(messageId: String): Rect? {
+        val at = coordinates[messageId]?.takeIf { it.isAttached } ?: return null
+        return Rect(at.positionInRoot(), at.size.toSize())
+    }
 
     /**
      * The order rows are laid out in, newest first — the reversed list's own indices, which is what
@@ -717,6 +816,23 @@ fun MessageThread(
      */
     quietIds: Set<String> = emptySet(),
     /**
+     * Rows that grow in on the send bar's own settling clock — a message that ran onto more than
+     * one line in the bar. Their bottom edge stays on the top of the bar as it comes down, and
+     * they grow up off it at the rate the bar gives up its height.
+     */
+    growIds: Set<String> = emptySet(),
+    /**
+     * Of the growing rows, the ones that open their room in the conversation faster than they grow —
+     * a message long enough to have scrolled in the bar. See [SendFlight.pushSpec].
+     */
+    pushIds: Set<String> = emptySet(),
+    /**
+     * Whether a row that has just landed should wait before playing its entrance — a send the bar
+     * is holding its height for. The bar and the row are let go of on the same frame, so the bubble
+     * comes in exactly as the bar starts settling rather than a frame or two ahead of it.
+     */
+    entranceHeld: (String) -> Boolean = { false },
+    /**
      * The attachments still going out, keyed by the row they belong to.
      *
      * Passed down rather than read from a composition local at the top: the thread is the only
@@ -793,6 +909,7 @@ fun MessageThread(
     val lastMineId = model.lastMineId
     state.forcedTails = model.forcedTails
     state.forcedAvatars = model.forcedAvatars
+    state.runFaces = model.runFaces
     // Separators are interleaved in the model rather than in the `items` block so `displayOrder` and
     // the separator indices agree: a scroll-to-message has to speak in the indices the list is
     // actually laid out with.
@@ -840,6 +957,11 @@ fun MessageThread(
 
     // Reaching back for older messages as the reader nears the far end of what is loaded. On a
     // reversed list the oldest rows are the highest indices, so "near the end" is near the top.
+    LaunchedEffect(state) {
+        snapshotFlow { state.listState.isScrollInProgress }
+            .distinctUntilChanged()
+            .collect { scrolling -> if (!scrolling) state.settled() }
+    }
     val latestNearOldest by rememberUpdatedState(onNearOldest)
     LaunchedEffect(state) {
         snapshotFlow {
@@ -1137,6 +1259,9 @@ fun MessageThread(
                 receiptVisible = id == receiptOn || id == heldReadId,
                 receiptHandedOver = handover?.leaving != null && id == handover?.on,
                 arriving = id in arrivals && id !in quietIds,
+                grows = id in growIds,
+                pushes = id in pushIds,
+                entranceHeld = { entranceHeld(id) },
                 bubbleType = settings.bubbleType,
                 hidden = id in hiddenIds,
                 bubbleHidden = id in bubbleHiddenIds,
@@ -1158,6 +1283,7 @@ fun MessageThread(
                         onEditorHeight(rect.height.toInt())
                     }
                 },
+                onRowCoordinates = { at -> state.placeCoordinates(id, at) },
                 onBubblePositioned = { box -> state.placeBubble(id, box, row.message.mine) },
                 onAvatarPositioned = { box -> state.placeAvatar(id, box) },
                 onOutlinePositioned = { box -> state.placeOutline(id, box, row.message.replyTo()?.mine == true) },
@@ -1166,6 +1292,9 @@ fun MessageThread(
                 // than captured, so a message that scrolls into place while its answer is already
                 // on screen is picked up on the next pass instead of being missed for good.
                 quotedAnchor = { row.connectorTarget?.let(state::anchorRect) },
+                // The face this row's own end of a line leaves from, when it is not wearing one
+                // itself — the foot of its run. See [ThreadRow.runFace].
+                runFace = { row.runFace?.let(state::faceRect) },
                 // Read inside the connector's own draw, so it is invalidated the moment the row it
                 // aims at becomes measurable — see [MessageThreadState.placedRevision].
                 anchorRevision = { state.placedRevision },
@@ -1255,7 +1384,7 @@ private fun UnreadBreakLabel(modifier: Modifier = Modifier) {
     // The conversation's own colour where it has one, so the rule reads as part of this thread
     // rather than as the app's accent laid across it. `mine` is the scheme's strongest colour and
     // the one already on screen either side of the break, in the bubbles.
-    val accent = LocalChatTheme.current?.mine ?: MaterialTheme.colorScheme.secondary
+    val accent = onWallpaper(LocalChatTheme.current?.mine ?: MaterialTheme.colorScheme.secondary)
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
@@ -1263,7 +1392,7 @@ private fun UnreadBreakLabel(modifier: Modifier = Modifier) {
         HorizontalDivider(modifier = Modifier.weight(1f), color = accent.copy(alpha = 0.5f))
         Text(
             "UNREAD MESSAGES",
-            style = MaterialTheme.typography.labelSmall,
+            style = wallpaperTextStyle(MaterialTheme.typography.labelSmall),
             color = accent,
             letterSpacing = 1.5.sp,
             modifier = Modifier.padding(horizontal = 10.dp),
@@ -1345,7 +1474,8 @@ fun SectionBreakLabel(
                         append(header.time)
                     },
                     fontSize = 11.sp,
-                    color = muted,
+                    color = onWallpaper(muted),
+                    style = wallpaperTextStyle(),
                     textAlign = TextAlign.Center,
                 )
             }
@@ -1428,14 +1558,23 @@ private fun Modifier.settleHeight(reactionKey: String, fromBottom: Boolean): Mod
 private class EditorFrame {
     var box: LayoutCoordinates? = null
 
-    /** The bubble's top edge, in the row's coordinates. */
-    var top by mutableFloatStateOf(0f)
-        private set
+    /** The bubble's body, in the row's coordinates — the box the field starts from and ends on. */
+    private var left by mutableFloatStateOf(0f)
+    private var top by mutableFloatStateOf(0f)
+    private var width by mutableFloatStateOf(0f)
+    private var height by mutableFloatStateOf(0f)
+
+    /** Read by the field at layout time, so it lands on the bubble as it is this frame. */
+    val target = EditorTarget(left = { left }, top = { top }, width = { width }, height = { height })
 
     fun measure(bubble: LayoutCoordinates) {
         val box = box?.takeIf { it.isAttached } ?: return
         if (!bubble.isAttached) return
-        top = box.localPositionOf(bubble, Offset.Zero).y
+        val at = box.localPositionOf(bubble, Offset.Zero)
+        left = at.x
+        top = at.y
+        width = bubble.size.width.toFloat()
+        height = bubble.size.height.toFloat()
     }
 }
 
@@ -1530,7 +1669,7 @@ private fun FocusSilencedNotice(
     modifier: Modifier = Modifier,
 ) {
     val offering = onNotifyAnyway != null
-    val lineColor = if (offering) MaterialTheme.colorScheme.outline else FocusPurple
+    val lineColor = onWallpaper(if (offering) MaterialTheme.colorScheme.outline else FocusPurple)
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         // Generous above and tight below, so the line reads as hanging off the last message rather
@@ -1547,7 +1686,7 @@ private fun FocusSilencedNotice(
             )
             Text(
                 " $name has notifications silenced",
-                style = MaterialTheme.typography.bodyLarge,
+                style = wallpaperTextStyle(MaterialTheme.typography.bodyLarge),
                 color = lineColor,
             )
         }
@@ -1558,8 +1697,8 @@ private fun FocusSilencedNotice(
             TextButton(onClick = onNotifyAnyway, contentPadding = PaddingValues(horizontal = 12.dp)) {
                 Text(
                     "Notify Anyway",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = FocusPurple,
+                    style = wallpaperTextStyle(MaterialTheme.typography.labelLarge),
+                    color = onWallpaper(FocusPurple),
                 )
             }
         }
@@ -1571,7 +1710,15 @@ private val FocusMoonSize = 17.dp
 
 /** How long the bubble takes to stretch into a field, and to fold back into a bubble afterwards. */
 private const val EDIT_OPEN_MS = 340
-private const val EDIT_CLOSE_MS = 260
+private const val EDIT_CLOSE_MS = 320
+
+/**
+ * How long the field and the real bubble take to trade places, at either end of the morph.
+ *
+ * Long enough to read as the tail growing back on rather than blinking on; short enough that it is
+ * over before anything else has a chance to look like it is waiting.
+ */
+private const val EDIT_SWAP_MS = 150
 private val EditEasing = CubicBezierEasing(0.32f, 0.72f, 0.15f, 1f)
 
 @Composable
@@ -1598,6 +1745,12 @@ private fun MessageThreadRow(
     receiptHandedOver: Boolean = false,
     /** True for a message that landed while the conversation was on screen — it gets an entrance. */
     arriving: Boolean,
+    /** Grows in on the send bar's clock — see `MessageThread`'s `growIds`. */
+    grows: Boolean = false,
+    /** Opens its room ahead of its own growth — see `MessageThread`'s `pushIds`. */
+    pushes: Boolean = false,
+    /** Asked before the entrance plays; it waits while this holds. See `MessageThread`'s `entranceHeld`. */
+    entranceHeld: () -> Boolean = { false },
     bubbleType: BubbleStyle,
     hidden: Boolean,
     /** The same, for a lift that is taking only the bubble — see [MessageThread]. */
@@ -1617,6 +1770,8 @@ private fun MessageThreadRow(
     /** How many people the conversation's messages go to; 1 in a one-to-one. */
     recipientCount: Int,
     onPositioned: (ThreadRowRect) -> Unit,
+    /** The row's own coordinates, kept for live readings — see [MessageThreadState.liveRowRect]. */
+    onRowCoordinates: (LayoutCoordinates) -> Unit = {},
     /** Where the bubble itself landed in root coordinates, reported apart from its row's box. */
     onBubblePositioned: (Rect) -> Unit,
     /** The same for the sender's face, where a group message has one. */
@@ -1625,6 +1780,8 @@ private fun MessageThreadRow(
     onOutlinePositioned: (Rect?) -> Unit,
     /** What this reply's connector should reach for, when the message it answers is a row away. */
     quotedAnchor: () -> ThreadAnchor?,
+    /** The face at the foot of this message's run, in root coordinates — see [ThreadRow.runFace]. */
+    runFace: () -> Rect?,
     /** False for a reply whose whole chain is adjacent and same-sender — nothing to draw. */
     drawConnector: Boolean,
     /** Bumped when any row becomes measurable, so a waiting connector redraws. */
@@ -1668,22 +1825,62 @@ private fun MessageThreadRow(
     // name is a visibly different place.
     var bubbleCenterY by remember { mutableFloatStateOf(0f) }
 
-    // The edit's own progress: 0 with the bubble as it is, 1 with the field at full width. Driven
-    // here rather than inside the editor so the bubble underneath can fade against the same number,
-    // and so cancelling folds the field back down instead of dropping it.
+    // The edit runs on two clocks. [editSwap] trades the real bubble for a field standing in
+    // exactly its place — 0 the bubble alone, 1 the field alone — and [editMorph] takes that field
+    // from the bubble's own box, colour and corners (0) to the full-width glass field with its
+    // buttons (1). Opening runs the swap and then the morph; closing runs the morph and then the
+    // swap. So by the time the real bubble comes back the field has already become it — new width,
+    // the bubble's blue, its corners, the words where the bubble's words are — and the only thing
+    // left to change is the tail, which fades on as the swap finishes.
+    //
+    // Never read in this row's composition: a frame of the edit re-lays-out and redraws, and only
+    // the field itself recomposes, for its colours.
+    val editSwap = remember { Animatable(0f) }
     val editMorph = remember { Animatable(0f) }
     LaunchedEffect(editing) {
-        editMorph.animateTo(if (editing) 1f else 0f, tween(if (editing) EDIT_OPEN_MS else EDIT_CLOSE_MS, easing = EditEasing))
+        if (editing) {
+            launch { editSwap.animateTo(1f, tween(EDIT_SWAP_MS, easing = LinearEasing)) }
+            // The stretch waits for the field to be solid: a field still fading in over the bubble
+            // would let the bubble show through it as it widened.
+            snapshotFlow { editSwap.value >= 0.5f }.first { it }
+            editMorph.animateTo(1f, tween(EDIT_OPEN_MS, easing = EditEasing))
+        } else {
+            editMorph.animateTo(0f, tween(EDIT_CLOSE_MS, easing = EditEasing))
+            editSwap.animateTo(0f, tween(EDIT_SWAP_MS, easing = LinearEasing))
+        }
     }
-    // The swap is done well before the stretch is: by the time the field is visibly wider than the
-    // bubble, it is the only one of the two still being drawn.
-    val editInk = (editMorph.value * 2.5f).coerceIn(0f, 1f)
+    // The swap's two halves, in order. Coming in, the field fades up over a bubble that stays solid,
+    // and only then does the bubble go — so at no point is either of them half there over the
+    // other, which would let the conversation show through both. Going out, the same in reverse:
+    // the bubble comes back under the field first, tail and all, and then the field lets go of it.
+    val fieldInk: () -> Float = { (editSwap.value * 2f).coerceIn(0f, 1f) }
+    val bubbleInk: () -> Float = { 1f - (editSwap.value * 2f - 1f).coerceIn(0f, 1f) }
+    val editorShown by remember { derivedStateOf { editSwap.value > 0f } }
+    // The scrim leaves this row out, so the row darkens itself to match: its own background, and
+    // everything on it but the field. On the scrim's clock, so the two read as one sheet.
+    val editDim = animateFloatAsState(if (editing) EditScrimDim else 0f, tween(EDIT_SCRIM_MS), label = "rowEditDim")
     var draft by remember { mutableStateOf(TextFieldValue("")) }
     // Seeded from the message each time an edit starts, not held across them: reopening an edit you
     // discarded should offer the message as it stands, not the words you decided against.
-    LaunchedEffect(editing) { if (editing) draft = editorDraft((row.message as? Message.Text)?.text.orEmpty()) }
-    var rowWidthPx by remember { mutableIntStateOf(0) }
-    var bubbleWidthPx by remember { mutableIntStateOf(0) }
+    LaunchedEffect(editing) {
+        val current = (row.message as? Message.Text)?.text.orEmpty()
+        if (editing) {
+            draft = editorDraft(current)
+        } else if (draft.text != current) {
+            // Discarded: the words go back to the message's own before the field folds down, so
+            // what it folds into is the bubble it came out of. A save has already put the new
+            // words on the message, so this is a no-op then — the field is holding them already.
+            draft = editorDraft(current)
+        }
+    }
+    // Whether a save is on offer, held at its last value while the edit is closing. A save puts the
+    // new words on the message on the same frame, which leaves nothing to save — read live, the
+    // check turned grey in the instant it was pressed.
+    val canConfirmNow = draft.text.isNotBlank() &&
+        draft.text.trim() != (row.message as? Message.Text)?.text.orEmpty().trim()
+    val heldConfirm = remember { booleanArrayOf(false) }
+    if (editing) heldConfirm[0] = canConfirmNow
+    val canConfirm = if (editing) canConfirmNow else heldConfirm[0]
 
     /** Whether this message's earlier versions are showing, opened from its own "Edited" link. */
     var historyOpen by remember { mutableStateOf(false) }
@@ -1722,7 +1919,7 @@ private fun MessageThreadRow(
     val rowDensity = LocalDensity.current
 
     /** Nothing on this row answers a gesture — see the note at [MessageInteractions] below. */
-    val inert = editing || row.message is Message.Deleted
+    val inert = editing || row.message is Message.Deleted || row.message is Message.Call
 
     // Everything drawn beside an incoming group bubble rather than inside it — the edit history above,
     // the status/edited/reply line below — carries the same avatar-gutter inset the bubble does, so
@@ -1735,6 +1932,14 @@ private fun MessageThreadRow(
     // message off and back on is not a second arrival.
     val entrance = remember { Animatable(if (arriving) 0f else 1f) }
     val bornArriving = remember { arriving }
+    val bornGrowing = remember { grows }
+    val bornPushing = remember { grows && pushes }
+    /**
+     * The room the row claims in the conversation, where it runs ahead of the bubble growing into
+     * it. The bubble still grows on the bar's clock — its bottom on the bar the whole way — but the
+     * messages above are out of its way sooner.
+     */
+    val room = remember { Animatable(if (arriving && bornPushing) 0f else 1f) }
     /**
      * Whether this row has finished growing — which is when it is allowed to show a status line.
      *
@@ -1755,7 +1960,9 @@ private fun MessageThreadRow(
     /** How far the line under this row is open, for the Apple caption row around it. */
     val slotProgress = remember { SlotProgress() }
     LaunchedEffect(Unit) {
-        if (entrance.value < 1f) entrance.animateTo(1f, tween(ArrivalMs, easing = ArrivalEasing))
+        if (entrance.value < 1f && entranceHeld()) snapshotFlow { entranceHeld() }.first { !it }
+        if (room.value < 1f) launch { room.animateTo(1f, SendFlight.pushSpec) }
+        if (entrance.value < 1f) entrance.animateTo(1f, if (bornGrowing) SendFlight.growSpec else tween(ArrivalMs, easing = ArrivalEasing))
         grown = true
     }
 
@@ -1764,13 +1971,15 @@ private fun MessageThreadRow(
             // Outside the settling layer below, and outside the bubble itself: the row grows upward
             // from its own bottom edge on a reversed list, so a stack that claims its height here
             // is uncovered from behind a message that never moves. See [EditHistoryStack].
-            EditHistoryStack(
-                versions = editHistory,
-                mine = row.message.mine,
-                time = row.message.time,
-                visible = historyOpen,
-                startInset = metaGroupGutter,
-            )
+            Box(modifier = Modifier.editDimmed { editDim.value }) {
+                EditHistoryStack(
+                    versions = editHistory,
+                    mine = row.message.mine,
+                    time = row.message.time,
+                    visible = historyOpen,
+                    startInset = metaGroupGutter,
+                )
+            }
             // A lifted message is drawn by the overlay instead, so the bubble here goes invisible
             // while it is away — but only the bubble. The receipt under it belongs to the row and
             // stays where it is: what the overlay moves is the message, and a "Delivered" that
@@ -1782,9 +1991,9 @@ private fun MessageThreadRow(
               MessageInteractions(
                   bubbleType = bubbleType,
                   mine = row.message.mine,
-                  // A tombstone has no checkbox either: there is nothing to forward, copy or delete.
-                  selecting = selecting && !inert,
-                  selected = selected && !inert,
+                  // A call log's checkbox stays on screen with the others, disabled, further down.
+                  selecting = selecting && !editing && row.message !is Message.Call,
+                  selected = selected && !editing && row.message !is Message.Call,
                   // Neither a tombstone nor a row being rewritten is something you can swipe,
                   // long-press or tap. On the tombstone there is no message left to act on — the line
                   // is a note saying one used to be here, and offering to reply to it or open a
@@ -1792,7 +2001,8 @@ private fun MessageThreadRow(
                   // those would act on the message the field in front of you is replacing.
                   enabled = !inert,
                   // An unsent message still offers what it said — see [MessageInteractions.longPressOnly].
-                  longPressOnly = row.message is Message.Deleted && !editing,
+                  // A call log answers the same press, for the one thing it can do: be deleted.
+                  longPressOnly = (row.message is Message.Deleted || row.message is Message.Call) && !editing,
                   onReply = onReply,
                   onLongPress = onLongPress,
                   onDoubleTap = onDoubleTap,
@@ -1814,10 +2024,9 @@ private fun MessageThreadRow(
                           reactionKey = row.message.reactionSettleKey(),
                           fromBottom = bubbleType == BubbleStyle.APPLE,
                       )
-                      .onSizeChanged { rowWidthPx = it.width }
                       .onGloballyPositioned { editorFrame.box = it },
                 ) {
-                  Box(modifier = Modifier.graphicsLayer { alpha = 1f - editInk }) {
+                  Box(modifier = Modifier.graphicsLayer { alpha = bubbleInk() }) {
                     MessageBubble(
                       message = row.message,
                       isFirstInRun = row.isFirstInRun,
@@ -1844,6 +2053,7 @@ private fun MessageThreadRow(
                       // Not under a tombstone, which has no caption row to keep it.
                       tailReserve = if (bubbleType == BubbleStyle.APPLE && row.message !is Message.Deleted) tailReserve else null,
                       quotedAnchor = quotedAnchor,
+                      runFace = runFace,
                       anchorRevision = anchorRevision,
                       targetIsOutline = row.targetIsOutline,
                       onOutlineLayout = { coordinates ->
@@ -1876,12 +2086,10 @@ private fun MessageThreadRow(
                               Rect(coordinates.positionInRoot(), coordinates.size.toSize())
                                   .translate(-(rowShift.of(row.message.mine) + swipeX()), 0f),
                           )
-                          // And where the field should start its stretch from, and stand while it
-                          // does it. Measured only while the field is not in front of it — the
-                          // editor never changes the bubble's box, but the bubble is what the
-                          // editor's box is derived from, so the reading is taken at rest.
-                          if (coordinates.size.width != bubbleWidthPx) bubbleWidthPx = coordinates.size.width
-                          if (editMorph.value == 0f) editorFrame.measure(coordinates)
+                          // And the box the field starts from and folds back into. Read on every
+                          // layout, field up or not: a save changes the bubble's words under the
+                          // field, and the field has to close onto the bubble those words make.
+                          editorFrame.measure(coordinates)
                       },
                       myHandles = myHandles,
                       mentionNames = mentionNames,
@@ -1896,34 +2104,23 @@ private fun MessageThreadRow(
                   }
                   // Stacked over the bubble rather than replacing it: the bubble is what sets the
                   // row's height, and it is what the field folds back into if the edit is discarded.
-                  if (editMorph.value > 0f) {
+                  if (editorShown) {
                       InlineMessageEditor(
                           value = draft,
                           onValueChange = { draft = it },
                           colors = activeBubbleColors(row.message.mine),
-                          progress = editMorph.value,
-                          ink = editInk,
-                          startFraction = if (rowWidthPx > 0 && bubbleWidthPx > 0) {
-                              (bubbleWidthPx.toFloat() / rowWidthPx).coerceIn(0.2f, 1f)
-                          } else {
-                              0.7f
-                          },
+                          progress = { editMorph.value },
+                          ink = fieldInk,
+                          target = editorFrame.target,
                           mine = row.message.mine,
+                          canConfirm = canConfirm,
                           onCancel = onEditCancel,
                           // An emptied field is a discard, not an edit that blanks the message.
                           onConfirm = { if (draft.text.isBlank()) onEditCancel() else onEditCommit(draft.text) },
-                          // Sat on the bubble's own box rather than centred in the row. A bubble
-                          // with a tail reserves an overhang below itself for it, so the row's
-                          // middle is a few dip lower than the bubble's — the field came out
-                          // sitting under the message it was replacing rather than over it.
-                          // Padding rather than an offset: an offset displaces the field at
-                          // placement and tells the row nothing, so a field grown to several lines
-                          // hung off the bottom of a row still measured for a one-line bubble and
-                          // over the message underneath. As padding the displacement is part of what
-                          // the row measures, and the row grows to hold it.
-                          modifier = Modifier
-                              .align(Alignment.TopCenter)
-                              .padding(top = with(rowDensity) { editorFrame.top.toDp() }),
+                          // Placed by the editor itself, off the bubble's measured box — see
+                          // [EditorTarget]. It reports a height that reaches the field's bottom, so
+                          // a field grown past the bubble grows the row to hold it.
+                          modifier = Modifier.align(Alignment.TopStart),
                       )
                   }
                 }
@@ -1939,6 +2136,7 @@ private fun MessageThreadRow(
                     shown = unsentShown,
                     mine = unsent.mine,
                     time = unsent.time,
+                    onLongPress = onLongPress,
                 )
             }
             // The receipt belongs to the bubble above it, so it hangs off that bubble's own
@@ -2004,6 +2202,8 @@ private fun MessageThreadRow(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    // The "Delivered" under the message being rewritten goes dark with the rest.
+                    .editDimmed { editDim.value }
                     .padding(start = metaGroupGutter)
                     // Under a failed message the bubble has stepped aside for its badge, so the
                     // line steps aside with it — see [FailedBadgeShift].
@@ -2127,7 +2327,7 @@ private fun MessageThreadRow(
             .zIndex(if (bubbleEffect.playing) 1f else 0f)
             // Only for a row that is actually arriving; every other row claims its height outright,
             // which is what it has always done and what scrolling depends on.
-            .then(if (bornArriving) Modifier.arrivalHeight { entrance.value } else Modifier)
+            .then(if (bornArriving) Modifier.arrivalHeight { if (bornPushing) room.value else entrance.value } else Modifier)
             .then(
                 if (highlight > 0f) {
                     Modifier.background(highlightColor.copy(alpha = 0.18f * highlight))
@@ -2135,10 +2335,15 @@ private fun MessageThreadRow(
                     Modifier
                 },
             )
+            // The row's own stretch of the scrim — see [EditScrim], which leaves the row out.
+            .drawBehind {
+                val d = editDim.value
+                if (d > 0f) drawRect(Color.Black.copy(alpha = d))
+            }
             // While a selection is open the whole row is the target — the checkbox, the bubble, and
-            // the empty half of the row beside it all tick the same box.
+            // the empty half of the row beside it all tick the same box. A call log can't be picked.
             .then(
-                if (selecting) {
+                if (selecting && row.message !is Message.Call) {
                     Modifier.clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -2153,14 +2358,21 @@ private fun MessageThreadRow(
             .graphicsLayer {
                 val growth = entrance.value
                 alpha = growth
-                scaleX = ArrivalScale + (1f - ArrivalScale) * growth
-                scaleY = ArrivalScale + (1f - ArrivalScale) * growth
+                // Growing with the bar, it starts from nothing: its height is the room the bar has
+                // given up so far.
+                val from = if (bornGrowing) 0f else ArrivalScale
+                scaleX = from + (1f - from) * growth
+                scaleY = from + (1f - from) * growth
                 // Out of the corner the message came from: the send button's own corner for your
-                // messages, the mirrored one for theirs.
+                // messages, the mirrored one for theirs. A growing row too — its bottom edge rides
+                // the top of the bar down as the bar settles, since the conversation's padding is
+                // the bar's height, so it grows upward off the bar rather than down from the
+                // message above it.
                 transformOrigin = TransformOrigin(if (row.message.mine) 1f else 0f, 1f)
             }
             .onGloballyPositioned { coordinates ->
                 onPositioned(ThreadRowRect(coordinates.positionInRoot().y, coordinates.size.height.toFloat()))
+                onRowCoordinates(coordinates)
             },
     ) {
         // One column down the left edge, the same width for every row: a selection is read by
@@ -2189,6 +2401,7 @@ private fun MessageThreadRow(
                     Checkbox(
                         checked = selected,
                         onCheckedChange = { onToggleSelect() },
+                        enabled = row.message !is Message.Call,
                         modifier = Modifier
                             .width(CheckboxColumn)
                             .wrapContentWidth(unbounded = true)
@@ -2262,7 +2475,8 @@ private fun MessageThreadRow(
                 fontSize = 11.sp,
                 // Brighter than the usual secondary ink: this is read at a glance, in the moment,
                 // against a conversation sliding past under the thumb.
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f),
+                color = onWallpaper(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f)),
+                style = wallpaperTextStyle(),
                 maxLines = 1,
                 softWrap = false,
             )

@@ -1512,16 +1512,56 @@ impl APSConnectionResource {
             if tokio::time::timeout(Duration::from_secs(10), reconnected.recv()).await.is_err() {
                 return Err(err);
             }
-            self.send(notification).await?;
+            self.send(notification.clone()).await?;
         }
-        let status = self.wait_for_within(self.subscribe().await, |msg| {
-            let APSMessage::Ack { token: _token, for_id: _, status } = msg else { return None };
-            Some(status)
-        }, patience).await?;
+        let status = self.wait_for_ack(&notification, manager.as_ref(), patience).await?;
         if status != 0 {
             Err(PushError::APSAckError(status))
         } else {
             Ok(())
+        }
+    }
+
+    /// Waits for APS to acknowledge [notification], which has just been written.
+    ///
+    /// An ack is only ever answered on the socket the notification went out on. A reconnect in
+    /// between — the phone switching networks, the server dropping an idle socket, a reload forced
+    /// by some other wait — loses it for good, and the old behaviour was to sit out the rest of the
+    /// patience and report "Send timeout" for a message APS may well have taken. So a reconnect
+    /// while waiting writes the same notification again on the new connection, and the wait starts
+    /// over there. It carries the same IDS message uuid, so a recipient that did get the first copy
+    /// treats the second as the same message.
+    async fn wait_for_ack(&self, notification: &APSMessage, manager: Option<&APSConnection>, patience: Duration) -> Result<u8, PushError> {
+        const MAX_RESENDS: u32 = 3;
+        let mut reconnected = manager.map(|manager| manager.generated_signal.subscribe());
+        let mut resends = 0;
+        loop {
+            let ack = self.wait_for_within(self.subscribe().await, |msg| {
+                let APSMessage::Ack { token: _token, for_id: _, status } = msg else { return None };
+                Some(status)
+            }, patience);
+            let reconnect = async {
+                match reconnected.as_mut() {
+                    Some(signal) => loop {
+                        match signal.recv().await {
+                            Ok(()) => return,
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => return,
+                            Err(tokio::sync::broadcast::error::RecvError::Closed) => std::future::pending::<()>().await,
+                        }
+                    },
+                    None => std::future::pending::<()>().await,
+                }
+            };
+            tokio::select! {
+                status = ack => return status,
+                _ = reconnect, if resends < MAX_RESENDS => {
+                    resends += 1;
+                    warn!("push connection came back while waiting for an ack; sending again ({resends} of {MAX_RESENDS})");
+                    // Settle briefly so the new socket has its token and filters before the write.
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    self.send(notification.clone()).await?;
+                }
+            }
         }
     }
 

@@ -55,6 +55,10 @@ import com.ruskcoder.messages.ui.components.LocalRevealShift
 import com.ruskcoder.messages.ui.components.MemberAvatar
 import com.ruskcoder.messages.ui.components.isFlushMedia
 import com.ruskcoder.messages.ui.components.isBareMedia
+import com.ruskcoder.messages.ui.components.isMaskedMedia
+import com.ruskcoder.messages.ui.components.bleed
+import com.ruskcoder.messages.ui.components.LocalMediaMask
+import androidx.compose.runtime.CompositionLocalProvider
 import com.ruskcoder.messages.ui.components.annotateMentions
 import com.ruskcoder.messages.ui.components.mentionAccent
 import com.ruskcoder.messages.ui.components.ReplyQuote
@@ -216,6 +220,9 @@ fun WhatsAppBubble(
         bottomStart = 10.dp,
         bottomEnd = 10.dp,
     )
+    // A picture inside the bubble — under a quote, or with a caption — runs to the bubble's sides
+    // with the bubble as its mask, rather than inset in a frame of fill.
+    val masked = !flush && isMaskedMedia(attachment)
     val meta: @Composable (Modifier) -> Unit = { metaModifier ->
         Row(modifier = metaModifier, verticalAlignment = Alignment.CenterVertically) {
             Text(clock, color = colors.meta, fontSize = MetaFontSize)
@@ -261,7 +268,9 @@ fun WhatsAppBubble(
                         .then(if (isBareMedia(attachment)) Modifier else Modifier.clip(shape))
                         .onGloballyPositioned { onBubbleLayout?.invoke(it) },
                 ) {
-                    AttachmentContent(attachment, colors, flush = true)
+                    CompositionLocalProvider(LocalMediaMask provides shape) {
+                        AttachmentContent(attachment, colors, flush = true)
+                    }
                     // On the picture, in a soft dark pill: the bubble that used to carry the clock
                     // is gone, and a photo is not a background you can print grey text over.
                     Row(
@@ -285,6 +294,7 @@ fun WhatsAppBubble(
                     modifier = Modifier
                         .widthIn(min = MinWidth)
                         .bubbleSurface(colors.background, shape)
+                        .then(if (masked) Modifier.clip(shape) else Modifier)
                         .onGloballyPositioned { onBubbleLayout?.invoke(it) },
                 ) {
                     Column(
@@ -312,6 +322,16 @@ fun WhatsAppBubble(
                             audio.onTranscribe,
                             audio.onPlay,
                         )
+                            attachment != null && masked -> Box(
+                                modifier = Modifier.bleed(
+                                    BodyPaddingH,
+                                    BodyPaddingH,
+                                    if (replyTo != null) 0.dp else BodyPaddingTop,
+                                    0.dp,
+                                ),
+                            ) {
+                                AttachmentContent(attachment, colors, masked = true)
+                            }
                             attachment != null -> AttachmentContent(attachment, colors)
                             else -> BubbleText(
                                 // The trailing run reserves the meta row's footprint inside the text
@@ -404,8 +424,9 @@ fun WhatsAppBubble(
 
 /** The call-log card WhatsApp drops inline in the thread. */
 @Composable
-fun WhatsAppCallBubble(call: Message.Call, onClick: (() -> Unit)? = null) {
+fun WhatsAppCallBubble(call: Message.Call, onBubbleLayout: ((LayoutCoordinates) -> Unit)? = null) {
     val mine = call.mine
+    val revealShift = LocalRevealShift.current
     val colors = useWhatsAppBubbleColors(mine)
     val shape = RoundedCornerShape(topStart = if (!mine) 0.dp else 10.dp, topEnd = if (mine) 0.dp else 10.dp, bottomStart = 10.dp, bottomEnd = 10.dp)
 
@@ -415,6 +436,8 @@ fun WhatsAppCallBubble(call: Message.Call, onClick: (() -> Unit)? = null) {
     ) {
         Box(
             modifier = Modifier
+                // First in the chain, before anything that draws — see [RevealShift].
+                .graphicsLayer { translationX = revealShift.of(mine) }
                 .bubbleMaxWidth(bubbleWidthFraction(mine))
                 .padding(start = if (!mine) TailWidth - 1.dp else 0.dp, end = if (mine) TailWidth - 1.dp else 0.dp),
         ) {
@@ -431,8 +454,8 @@ fun WhatsAppCallBubble(call: Message.Call, onClick: (() -> Unit)? = null) {
                 modifier = Modifier
                     .clip(shape)
                     .bubbleSurface(colors.background, shape)
-                    .callClickable(onClick)
-                    .padding(vertical = 10.dp, horizontal = 10.dp),
+                    .onGloballyPositioned { onBubbleLayout?.invoke(it) }
+                    .padding(vertical = CallPaddingVertical, horizontal = 10.dp),
             )
         }
     }

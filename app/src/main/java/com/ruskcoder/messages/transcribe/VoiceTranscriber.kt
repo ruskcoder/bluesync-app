@@ -91,8 +91,13 @@ class VoiceTranscriber(
             val model = open(wanted)
             if (model == 0L) return@withContext Result.Unavailable
 
-            val text = WhisperNative.transcribe(model, samples, threads(), LANGUAGE)
+            // Word by word, with times, so the clip can light up each word as it is said. The text
+            // is those words put back together, which is what the plain run would have said.
+            val raw = WhisperNative.transcribeWords(model, samples, threads(), LANGUAGE)
                 ?: return@withContext Result.Failed
+            val words = WordTimings.parse(raw)
+            val text = words.joinToString(" ") { it.text }
+            if (words.isNotEmpty()) WordTimings.save(path, raw)
 
             // Whisper answers a clip with no speech in it with its own punctuation — a lone "." or
             // a bracketed noise tag like "(wind blowing)". Neither is a transcription.

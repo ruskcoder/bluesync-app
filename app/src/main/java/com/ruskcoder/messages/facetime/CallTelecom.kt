@@ -194,8 +194,8 @@ class FaceTimeConnection(name: String?, address: Uri?, video: Boolean) : Connect
     // Our own notification is the incoming UI; Telecom only needs to know it exists.
     override fun onShowIncomingCallUi() = Unit
 
-    override fun onAnswer(videoState: Int) = CallManager.accept(VideoProfile.isVideo(videoState))
-    override fun onAnswer() = CallManager.accept(false)
+    override fun onAnswer(videoState: Int) = CallManager.acceptFromSystem(VideoProfile.isVideo(videoState))
+    override fun onAnswer() = CallManager.acceptFromSystem(false)
     override fun onReject() = CallManager.decline()
     override fun onDisconnect() = CallManager.hangUp()
     override fun onAbort() = CallManager.hangUp()

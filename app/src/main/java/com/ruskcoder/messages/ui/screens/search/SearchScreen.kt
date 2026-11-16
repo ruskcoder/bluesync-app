@@ -53,6 +53,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -593,6 +596,9 @@ fun SearchScreen(
  * around one of those is two surfaces stacked — which is exactly what made this bar tall enough to
  * swallow its own text.
  */
+/** How long a page's enter transition takes, before the keyboard will answer a focus request. */
+private const val FocusSettleMs = 350L
+
 @Composable
 private fun SearchField(
     query: String,
@@ -601,6 +607,21 @@ private fun SearchField(
     onBack: () -> Unit,
     onSearch: () -> Unit,
 ) {
+    val focusRequester = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    // The page is opened to be typed into, so it arrives with the cursor in the field and the
+    // keyboard up. Once only: coming back to it from a result leaves the keyboard where it was.
+    var focusedOnce by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        if (focusedOnce) return@LaunchedEffect
+        // A request made while the page is still sliding in focuses the field but the keyboard
+        // ignores it; ask again once the transition has had time to settle.
+        runCatching { focusRequester.requestFocus() }
+        delay(FocusSettleMs)
+        runCatching { focusRequester.requestFocus() }
+        keyboard?.show()
+        focusedOnce = true
+    }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
@@ -633,7 +654,7 @@ private fun SearchField(
                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { onSearch() }),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
             )
         }
         if (query.isNotEmpty()) {

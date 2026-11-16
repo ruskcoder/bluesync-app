@@ -1,8 +1,11 @@
 package com.ruskcoder.messages.ui.components.bubbles
 
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 
@@ -47,6 +50,42 @@ fun Modifier.bubbleMaxWidth(fraction: Float): Modifier = layout { measurable, co
  * time the column ever prints. Your own move out of the column's way instead, so they can run on.
  */
 fun bubbleWidthFraction(mine: Boolean): Float = if (mine) 0.78f else 0.76f
+
+/**
+ * The width the send bar wraps the draft at, in pixels — 0 where there is no bar to ask.
+ *
+ * Your own text bubbles wrap at exactly this width, so a message breaks into the same lines in the
+ * bubble as it did in the bar it was typed in. That is what lets a sent message lift out of the bar
+ * with every word where it already was — see `SendFlight`. A fraction of the row came within a few
+ * dp of it, and a few dp is a word that jumps to the next line as the message leaves.
+ */
+val LocalDraftTextWidth = compositionLocalOf { 0 }
+
+/**
+ * Caps a bubble so the words inside it wrap at [textWidthPx], given the [inset] the bubble keeps
+ * either side of them — never wider than the row offers.
+ */
+fun Modifier.bubbleTextWidth(textWidthPx: Int, inset: Dp): Modifier = layout { measurable, constraints ->
+    val wanted = textWidthPx + 2 * inset.roundToPx()
+    val cap = if (constraints.hasBoundedWidth) minOf(wanted, constraints.maxWidth).coerceAtLeast(constraints.minWidth) else wanted
+    val placeable = measurable.measure(constraints.copy(maxWidth = cap))
+    layout(placeable.width, placeable.height) { placeable.placeRelative(0, 0) }
+}
+
+/**
+ * Paints one half of a bubble that is in flight: its fill alone, or its words alone.
+ *
+ * A message leaving the send bar is drawn twice, on the same path, frame for frame. The fill goes
+ * under the bar's frosted glass, so it reads as the bubble emerging from behind the pill; the words
+ * go over it, so they never blur and never move from where they were typed. Splitting one bubble in
+ * two is the only way to be on both sides of the glass at once.
+ *
+ * [fill] maps the bubble's own colour to the one to paint this frame — read while drawing, so the
+ * fade from the bar's grey costs no recomposition. Null paints no fill at all.
+ */
+class BubblePaint(val fill: ((Color) -> Color)?, val words: Boolean)
+
+val LocalBubblePaint = staticCompositionLocalOf<BubblePaint?> { null }
 
 /** Bubble fill / text / meta colors for the active bubble style + theme. */
 data class BubbleColors(

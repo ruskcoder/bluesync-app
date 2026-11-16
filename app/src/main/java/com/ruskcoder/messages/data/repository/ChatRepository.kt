@@ -478,8 +478,32 @@ class ChatRepository(
     suspend fun setSharedWallpaper(chatId: String, uri: String?, version: Long): SharedFileChange? {
         val chat = chatDao.findById(chatId) ?: return null
         if (version != 0L && version < chat.sharedWallpaperVersion) return null
-        chatDao.setSharedWallpaper(chatId, uri, version)
+        // Never lowered: an unnumbered change (0) applies, but must not make the background look
+        // like it was never heard of.
+        chatDao.setSharedWallpaper(chatId, uri, maxOf(version, chat.sharedWallpaperVersion))
         return SharedFileChange(chat.sharedWallpaperUri)
+    }
+
+    /**
+     * Notes that Apple announced a shared background, before its picture is fetched.
+     *
+     * Kept apart from [setSharedWallpaper] so a download that fails still leaves the conversation
+     * knowing there is one, and the token to try again with. A null [token] is a removal. False
+     * when [version] is older than the one already held, and nothing was written.
+     */
+    suspend fun noteSharedWallpaper(chatId: String, token: String?, version: Long): Boolean {
+        val chat = chatDao.findById(chatId) ?: return false
+        if (version != 0L && version < chat.sharedWallpaperVersion) return false
+        // A version of 0 still marks the background as heard, so "removed" is not mistaken for
+        // "never told" on a conversation whose first change Apple numbered 0.
+        chatDao.setSharedWallpaperToken(chatId, token, maxOf(version, 1L, chat.sharedWallpaperVersion))
+        return true
+    }
+
+    /** The token and version of the shared background last announced, for fetching it again. */
+    suspend fun sharedWallpaperToken(chatId: String): Pair<String, Long>? {
+        val chat = chatDao.findById(chatId) ?: return null
+        return chat.sharedWallpaperToken?.let { it to chat.sharedWallpaperVersion }
     }
 
     /** A name for this conversation on this device only; null goes back to the shared one. */
@@ -544,6 +568,13 @@ class ChatRepository(
      */
     suspend fun focusStatusHandles(): List<String> =
         chatDao.oneToOneParticipants()
+            .flatMap { decodeHandles(it.participants) }
+            .distinct()
+
+    /** The same, for one conversation: empty for a group or a conversation with no stored list. */
+    suspend fun focusStatusHandles(chatId: String): List<String> =
+        chatDao.oneToOneParticipants()
+            .filter { it.id == chatId }
             .flatMap { decodeHandles(it.participants) }
             .distinct()
 
@@ -1019,8 +1050,13 @@ class ChatRepository(
                         upsertIdentity(ChatIdentity(id = id, name = label, color = colorFor(label), initials = initialsFor(label), group = false))
                     }
             } else {
-                chats.firstOrNull { it.group && it.members.map { m -> Handles.key(m.id) }.toSet() == wanted }?.id
-                    ?: return@withLock
+                // The same loose match the call was named with while it rang. Requiring the roster
+                // to agree exactly dropped most group calls from the log, since the call's list and
+                // the roster are routinely one handle apart (your own, or someone who left).
+                groupForCall(wanted, chats)?.id ?: run {
+                    Log.i(TAG, "no group conversation for a call with ${wanted.size} people; not filing it")
+                    return@withLock
+                }
             }
             messageDao.insert(
                 Message.Call(
@@ -1217,6 +1253,31 @@ class ChatRepository(
             // genuinely lost failure would look like.
             Log.i(TAG, "send failure for $messageId not applied (delivered or unknown): $error")
         }
+    }
+
+    /**
+     * One recipient *device* reporting that it could not take a message (an IDS command-120 error
+     * such as `ec-com.apple.messageprotection-6`), as opposed to Apple refusing the send.
+     *
+     * In a one-to-one the delivered receipt is what protects a message from a late device error, so
+     * the error goes through [receiveSendFailure] as before. A group has no such protection: iPhones
+     * send no delivery receipts in groups, so a group message sits at SENT forever, and the first
+     * member with one stale device (an old iPad, a signed-out Mac) flipped it to "Not Delivered"
+     * while everyone else had it. Apple's send already succeeded; one device failing is not the
+     * message failing, so in a group it is only logged.
+     */
+    suspend fun receiveDeviceFailure(messageId: String, error: String) {
+        if (messageId.isBlank()) {
+            Log.w(TAG, "ignoring a device failure that named no message: $error")
+            return
+        }
+        val chatId = messageDao.findByWire(messageId).firstOrNull()?.chatId
+        val group = chatId?.let { chatDao.findById(it)?.isGroup } == true
+        if (group) {
+            Log.i(TAG, "one recipient device failed group message $messageId ($error); not marking it failed")
+            return
+        }
+        receiveSendFailure(messageId, error)
     }
 
     /** Apply an edit that arrived from Apple. */

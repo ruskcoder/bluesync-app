@@ -441,6 +441,7 @@ dependencies {
     implementation(libs.zxing.core)
     implementation(libs.okhttp)
     implementation(libs.reorderable)
+    implementation(libs.osmdroid)
     implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.androidx.biometric)
     implementation(libs.androidx.glance.appwidget)

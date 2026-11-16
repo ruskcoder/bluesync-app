@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
 
@@ -27,6 +28,8 @@ class VideoEncoder(
     initialBitrate: Int,
     /** Clockwise degrees the receiver should rotate by, read per frame since the device can turn. */
     private val rotation: () -> Int,
+    /** A virtual display: frames arrive at the display's rate, or not at all while nothing moves. */
+    private val screenContent: Boolean = false,
     private val onFrame: (EncodedVideoFrame) -> Unit,
 ) {
     private val thread = HandlerThread("VideoEncoder-${codec.name}").apply { start() }
@@ -34,6 +37,10 @@ class VideoEncoder(
     private val encoder: MediaCodec = MediaCodec.createEncoderByType(codec.mime)
     private var parameterSets: ByteArray? = null
     @Volatile private var released = false
+
+    // Both only touched on the handler thread.
+    private var lastKeyFrameAt = 0L
+    private var keyFrameRequestWaiting = false
 
     val inputSurface: Surface
 
@@ -57,6 +64,15 @@ class VideoEncoder(
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 setInteger(MediaFormat.KEY_LATENCY, 1)
             }
+            if (screenContent) {
+                // The display composes at up to 60fps whatever frame rate is declared above, which
+                // spends the bitrate on motion and brings the "periodic" key frame round every 3s.
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, frameRate.toFloat())
+                }
+                // A still screen produces no input at all, so keep the receiver's stream moving.
+                setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, STILL_SCREEN_REPEAT_US)
+            }
         }
         logVendorParameters(encoder)
         encoder.setCallback(Callback(), handler)
@@ -65,7 +81,36 @@ class VideoEncoder(
         encoder.start()
     }
 
+    /**
+     * Screen content answers at most one request per [SCREEN_KEY_FRAME_INTERVAL_MS]; anything asked
+     * in between is served once when that time is up. A full screen is ~50KB, and an iPhone that has
+     * lost its picture asks again every 250-500ms, sometimes several times at once. Answering each
+     * one kept it asking for minutes, and on a weak uplink the key frames were the congestion.
+     */
     fun requestKeyFrame() {
+        if (released) return
+        if (!screenContent) {
+            sendKeyFrameRequest()
+            return
+        }
+        handler.post {
+            if (keyFrameRequestWaiting) return@post
+            val wait = lastKeyFrameAt + SCREEN_KEY_FRAME_INTERVAL_MS - SystemClock.elapsedRealtime()
+            if (wait <= 0) {
+                lastKeyFrameAt = SystemClock.elapsedRealtime()
+                sendKeyFrameRequest()
+            } else {
+                keyFrameRequestWaiting = true
+                handler.postDelayed({
+                    keyFrameRequestWaiting = false
+                    lastKeyFrameAt = SystemClock.elapsedRealtime()
+                    sendKeyFrameRequest()
+                }, wait)
+            }
+        }
+    }
+
+    private fun sendKeyFrameRequest() {
         if (released) return
         runCatching {
             encoder.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) })
@@ -108,6 +153,8 @@ class VideoEncoder(
             val config = info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0
             val key = info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
             if (config) parameterSets = data
+            // The encoder's own periodic key frames count too.
+            if (key && !config) lastKeyFrameAt = SystemClock.elapsedRealtime()
 
             val payload = if (key && !config && !startsWithParameterSets(data)) {
                 parameterSets?.let { it + data } ?: data
@@ -136,6 +183,8 @@ class VideoEncoder(
     companion object {
         private const val TAG = "VideoEncoder"
         private const val KEY_FRAME_INTERVAL_S = 10f
+        private const val SCREEN_KEY_FRAME_INTERVAL_MS = 2_000L
+        private const val STILL_SCREEN_REPEAT_US = 200_000L
         @Volatile private var vendorParametersLogged = false
 
         /**

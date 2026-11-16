@@ -234,6 +234,9 @@ interface ChatDao {
     @Query("UPDATE chats SET shared_wallpaper_uri = :uri, shared_wallpaper_version = :version WHERE id = :id")
     suspend fun setSharedWallpaper(id: String, uri: String?, version: Long)
 
+    @Query("UPDATE chats SET shared_wallpaper_token = :token, shared_wallpaper_version = :version WHERE id = :id")
+    suspend fun setSharedWallpaperToken(id: String, token: String?, version: Long)
+
     @Query("UPDATE chats SET wallpaper_uri = :uri, wallpaper_off = :off WHERE id = :id")
     suspend fun setWallpaperChoice(id: String, uri: String?, off: Boolean)
 

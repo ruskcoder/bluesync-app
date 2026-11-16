@@ -95,6 +95,13 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.animation.core.FiniteAnimationSpec
+import androidx.compose.ui.geometry.Offset
+import com.ruskcoder.messages.ui.components.bubbles.appleWordsStyle
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -420,6 +427,22 @@ fun ChatComposer(
      * dims and stops answering touches.
      */
     enabled: Boolean = true,
+    /**
+     * Where the draft's words were last laid out, for a send to lift them out of the bar from — see
+     * [SendFlight]. Apple's bar only: it is the one whose words a bubble is set to match.
+     */
+    draftGeometry: DraftGeometry? = null,
+    /**
+     * How the Apple pill resizes, where the screen wants it done some other way than the bar's own
+     * quick ease — a send in flight has it settle on the flight's clock. See [SendFlight.barResize].
+     */
+    pillResize: FiniteAnimationSpec<IntSize>? = null,
+    /**
+     * Keeps the Apple pill at the height it last stood at, whatever the draft does underneath. A
+     * send in flight raises this between emptying the draft and the bubble setting off, so the bar
+     * only starts coming down once the bubble starts going up. See [SendFlight.started].
+     */
+    holdPill: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val settings = LocalSettings.current
@@ -656,11 +679,20 @@ fun ChatComposer(
                     // column, hung off the bottom of a growing pill and the send button rode down
                     // out of it and back. From the bottom, the draft and the button never move and
                     // it is the top of the pill that opens over them.
+                    // The pill's height as it last stood without a hold — what a hold keeps it at.
+                    var pillHeightPx by remember { mutableIntStateOf(0) }
+                    val heldHeight = with(LocalDensity.current) { pillHeightPx.toDp() }
                     Column(
-                        modifier = Modifier.animateContentSize(
-                            animationSpec = tween(PILL_MS, easing = PillEasing),
-                            alignment = Alignment.BottomStart,
-                        ),
+                        // From the bottom when held taller than its contents, so the draft's row and
+                        // the send button stay where they were rather than riding up to the top.
+                        verticalArrangement = Arrangement.Bottom,
+                        modifier = Modifier
+                            .animateContentSize(
+                                animationSpec = pillResize ?: tween(PILL_MS, easing = PillEasing),
+                                alignment = Alignment.BottomStart,
+                            )
+                            .then(if (holdPill) Modifier.heightIn(min = heldHeight) else Modifier)
+                            .onSizeChanged { if (!holdPill) pillHeightPx = it.height },
                     ) {
                         DraftGameCard(
                             game = draftGame,
@@ -745,6 +777,10 @@ fun ChatComposer(
                                         outputTransformation = styling,
                                         onSelectionChange = onSelectionChange,
                                         readOnly = readOnly,
+                                        // Set exactly as the bubble sets them, so the draft and the
+                                        // message it becomes break into the same lines.
+                                        bubbleWords = true,
+                                        geometry = draftGeometry,
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .padding(start = 12.dp, end = 2.dp)
@@ -2071,12 +2107,25 @@ private fun ComposerTextField(
      * vertical drags back to the field while this holds — see [keyboardSwipe].
      */
     onScrollableChange: ((Boolean) -> Unit)? = null,
+    /**
+     * Sets the draft in the Apple bubble's own words style — see [appleWordsStyle] — rather than the
+     * bar's, so it wraps exactly as the sent bubble will.
+     */
+    bubbleWords: Boolean = false,
+    /** Told where the words are each time they are laid out. See [DraftGeometry]. */
+    geometry: DraftGeometry? = null,
     modifier: Modifier = Modifier,
     maxHeight: Dp = 100.dp,
 ) {
     val context = LocalContext.current
     // Follows the conversation's pinch zoom — see [scaledBy].
-    val composerTextStyle = ComposerTextStyle.scaledBy(LocalSettings.current.textScale())
+    val composerTextStyle = if (bubbleWords) {
+        appleWordsStyle(LocalSettings.current.textScale())
+    } else {
+        ComposerTextStyle.scaledBy(LocalSettings.current.textScale())
+    }
+    // Ours rather than the field's own, so where the words have scrolled to can be read off it.
+    val scroll = rememberScrollState()
     // The ceiling the field scrolls itself under, and the same number in pixels for the measured
     // height to be compared against.
     val fieldCap = maxHeight * LocalSettings.current.textScale()
@@ -2121,9 +2170,26 @@ private fun ComposerTextField(
         // is what turns that on. An outer `verticalScroll` used to defeat both — the field laid out
         // at its full natural height inside a container that had no idea where the caret was, so a
         // long draft went on growing somewhere you could not see.
+        scrollState = scroll,
+        onTextLayout = if (geometry == null) null else { result -> result()?.let { geometry.lineCount = it.lineCount } },
         modifier = modifier
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
             .heightIn(max = fieldCap)
+            // Inside the padding the caller gave, so this is the box the words are laid out in: its
+            // corner is the first line's, once the field's own scroll is taken back out.
+            .then(
+                if (geometry == null) {
+                    Modifier
+                } else {
+                    Modifier.onGloballyPositioned { box ->
+                        geometry.locate = {
+                            if (box.isAttached) box.positionInRoot() - Offset(0f, scroll.value.toFloat()) else Offset.Unspecified
+                        }
+                        geometry.textWidth = box.size.width
+                        geometry.overflows = { scroll.maxValue > 0 }
+                    }
+                },
+            )
             .then(
                 if (onScrollableChange == null) {
                     Modifier

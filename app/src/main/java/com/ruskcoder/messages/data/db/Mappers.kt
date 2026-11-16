@@ -1,5 +1,6 @@
 package com.ruskcoder.messages.data.db
 
+import com.ruskcoder.messages.data.model.upgradingFindMy
 import com.ruskcoder.messages.data.model.Attachment
 import com.ruskcoder.messages.data.model.Chat
 import com.ruskcoder.messages.data.model.ChatRecord
@@ -9,6 +10,7 @@ import com.ruskcoder.messages.data.model.DELETED_KIND
 import com.ruskcoder.messages.data.model.GroupMember
 import com.ruskcoder.messages.data.model.LastMessage
 import com.ruskcoder.messages.data.model.LinkPreview
+import com.ruskcoder.messages.data.model.SharedWallpaper
 import com.ruskcoder.messages.data.model.Message
 import com.ruskcoder.messages.data.model.MessageEffect
 import com.ruskcoder.messages.data.model.MessageReceipts
@@ -112,6 +114,12 @@ fun ChatEntity.toChatRecord(): ChatRecord = ChatRecord(
     sharedWallpaperUri = sharedWallpaperUri,
     localWallpaperUri = wallpaperUri,
     wallpaperOff = wallpaperOff,
+    sharedWallpaper = when {
+        sharedWallpaperUri != null -> SharedWallpaper.READY
+        sharedWallpaperToken != null -> SharedWallpaper.NOT_DOWNLOADED
+        sharedWallpaperVersion > 0 -> SharedWallpaper.REMOVED
+        else -> SharedWallpaper.UNKNOWN
+    },
 )
 
 fun List<GroupMember>.toJson(): String = appJson.encodeToString(ListSerializer(GroupMember.serializer()), this)
@@ -205,7 +213,7 @@ fun MessageEntity.toStoredMessage(): StoredMessage {
             senderId = senderId,
             time = time,
             createdAt = createdAt,
-            attachment = payload?.let { appJson.decodeFromString(Attachment.serializer(), it) }
+            attachment = payload?.let { appJson.decodeFromString(Attachment.serializer(), it).upgradingFindMy(handle) }
                 ?: Attachment.File(uri = "", name = ""),
             status = status,
             deliveredQuietly = deliveredQuietly,
@@ -308,6 +316,7 @@ fun ChatRecord.toChat(): Chat = Chat(
     sharedWallpaperUri = sharedWallpaperUri,
     localWallpaperUri = localWallpaperUri,
     wallpaperOff = wallpaperOff,
+    sharedWallpaper = sharedWallpaper,
 )
 
 /**

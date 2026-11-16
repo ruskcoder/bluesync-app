@@ -33,6 +33,9 @@ class CameraCapture(private val context: Context) {
     private var session: CameraCaptureSession? = null
     private var encoderSurface: Surface? = null
     private var previewSurface: Surface? = null
+    /** Between [start] and [stop]: a camera lost in that time is opened again. */
+    private var wanted = false
+    private var reopenAttempts = 0
 
     @Volatile var front: Boolean = true
         private set
@@ -96,37 +99,69 @@ class CameraCapture(private val context: Context) {
             return@post
         }
         stopInternal()
+        wanted = true
+        reopenAttempts = 0
         this.front = front
         orientationListener.enable()
         encoderSurface = encoder
         previewSurface = preview
+        openDevice()
+    }
+
+    private fun openDevice() {
         val id = cameraId(front) ?: run {
             Log.w(TAG, "No ${if (front) "front" else "back"} camera")
-            return@post
+            return
         }
         sensorOrientation = manager.getCameraCharacteristics(id)
             .get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
         try {
             manager.openCamera(id, object : CameraDevice.StateCallback() {
                 override fun onOpened(camera: CameraDevice) {
+                    if (!wanted) {
+                        camera.close()
+                        return
+                    }
                     device = camera
+                    reopenAttempts = 0
                     createSession(camera)
                 }
 
                 override fun onDisconnected(camera: CameraDevice) {
                     camera.close()
-                    if (device === camera) device = null
+                    if (device === camera) {
+                        device = null
+                        session = null
+                        reopenLater("disconnected")
+                    }
                 }
 
                 override fun onError(camera: CameraDevice, error: Int) {
                     Log.e(TAG, "Camera error $error")
                     camera.close()
-                    if (device === camera) device = null
+                    if (device === camera || device == null) {
+                        device = null
+                        session = null
+                        reopenLater("error $error")
+                    }
                 }
             }, handler)
         } catch (e: Exception) {
             Log.e(TAG, "openCamera failed", e)
+            reopenLater("open failed")
         }
+    }
+
+    /**
+     * The camera went away mid-call: another app took it, or the system took it from us for a moment
+     * in the background. It used to stay gone, and the far end saw a frozen picture for the rest of
+     * the call; now it is asked for again a few times.
+     */
+    private fun reopenLater(why: String) {
+        if (!wanted || reopenAttempts >= MAX_REOPEN_ATTEMPTS) return
+        reopenAttempts++
+        Log.w(TAG, "Camera lost ($why); reopening, attempt $reopenAttempts")
+        handler.postDelayed({ if (wanted && device == null) openDevice() }, REOPEN_DELAY_MS * reopenAttempts)
     }
 
     /** Swap the local preview target without reopening the camera's encoder side. */
@@ -137,11 +172,13 @@ class CameraCapture(private val context: Context) {
     }
 
     fun stop() = handler.post {
+        wanted = false
         orientationListener.disable()
         stopInternal()
     }
 
     fun release() = handler.post {
+        wanted = false
         orientationListener.disable()
         stopInternal()
         thread.quitSafely()
@@ -194,6 +231,8 @@ class CameraCapture(private val context: Context) {
 
     companion object {
         private const val TAG = "CameraCapture"
+        private const val MAX_REOPEN_ATTEMPTS = 5
+        private const val REOPEN_DELAY_MS = 1_000L
         const val FRAME_RATE = 30
         val DEFAULT_SIZE = Size(1920, 1080)
     }

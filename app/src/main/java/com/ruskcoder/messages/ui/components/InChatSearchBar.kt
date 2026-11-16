@@ -27,7 +27,9 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 
 /**
  * Find-in-conversation, in the app bar: the browser's control, which is the one people already know
@@ -51,7 +53,15 @@ fun InChatSearchBar(
 ) {
     val focusRequester = remember { FocusRequester() }
     // The bar exists to be typed into, so it opens with the cursor already in it.
-    LaunchedEffect(Unit) { focusRequester.requestFocus() }
+    // Asked twice: opened straight from the contact page, the bar arrives while the conversation is
+    // still sliding in, and a request then focuses the field without the keyboard ever coming up.
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(Unit) {
+        runCatching { focusRequester.requestFocus() }
+        delay(350)
+        runCatching { focusRequester.requestFocus() }
+        keyboard?.show()
+    }
     val hasQuery = query.isNotBlank()
     val enabled = total > 0
 

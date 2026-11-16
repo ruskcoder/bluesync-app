@@ -65,6 +65,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.withFrameNanos
+import androidx.media3.common.Player
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -116,6 +121,7 @@ import com.ruskcoder.messages.util.copyMediaToClipboard
 import com.ruskcoder.messages.util.saveMediaToGallery
 import kotlin.math.min
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import android.view.LayoutInflater
 import androidx.compose.ui.input.pointer.PointerEventPass
 import com.ruskcoder.messages.R
@@ -152,13 +158,13 @@ private val ViewerCloseEasing = CubicBezierEasing(0.4f, 0f, 0.9f, 0.4f)
 private const val CHROME_MS = 300
 
 /**
- * How large the picture is with the controls up: a quarter smaller than full screen.
+ * How large the picture is with the controls up: well under full screen, so the bars never sit on it.
  *
  * The two states are meant to read as two different things — a picture filling the screen, and a
  * picture being *looked at* with tools around it — and the gap between them has to be wide enough
  * to see at a glance.
  */
-private const val CHROME_SCALE = 0.75f
+private const val CHROME_SCALE = 0.6f
 
 /** The viewer's bar: real glass over the picture behind it, rather than a flat black wash. */
 private val ChromeBlur = 32.dp
@@ -683,6 +689,8 @@ fun MediaViewer(
                         )
                         is ViewableMedia.Clip -> VideoPlayer(
                             uri = media.uri,
+                            controlsVisible = chromeOpen,
+                            onControlsVisible = { chromeOpen = it },
                             swipe = swipe,
                             onStep = onStep,
                             canStep = canStep,
@@ -1450,10 +1458,17 @@ private fun ZoomablePhoto(
     }
 }
 
-/** ExoPlayer with its stock controls, released with the composable so nothing keeps decoding. */
+/**
+ * ExoPlayer drawn into a texture, with controls of our own over it: a play button, a squiggly seek
+ * bar, double-tap either side to jump ten seconds, and hold either side to play at double speed for
+ * as long as the finger stays down. Released with the composable so nothing keeps decoding.
+ */
 @Composable
 private fun VideoPlayer(
     uri: String,
+    /** Whether the controls — and the viewer's own bar, which comes and goes with them — are up. */
+    controlsVisible: Boolean,
+    onControlsVisible: (Boolean) -> Unit,
     /** The stack this clip sits in, so it can be swiped past like any other picture in it. */
     swipe: ViewerSwipe? = null,
     onStep: ((Int) -> Unit)? = null,
@@ -1469,26 +1484,103 @@ private fun VideoPlayer(
     }
     DisposableEffect(player) { onDispose { player.release() } }
 
-    // Two fingers pinch and pan the picture; one finger is left entirely to the player's own
-    // controls. Scaled about the middle and held to the growth past the frame, so a zoomed video can
-    // be moved to any edge it has grown past rather than having its top pinned to the screen's.
+    var playing by remember(player) { mutableStateOf(true) }
+    var ended by remember(player) { mutableStateOf(false) }
+    var position by remember(player) { mutableLongStateOf(0L) }
+    var duration by remember(player) { mutableLongStateOf(0L) }
+    var scrubbing by remember(player) { mutableStateOf(false) }
+    var speeding by remember(player) { mutableStateOf(false) }
+    // Which side was double-tapped (true for the right) and what to flash there.
+    var flash by remember(player) { mutableStateOf<Pair<Boolean, String>?>(null) }
+    // Bumped by anything done to the controls, so the hide timer starts over.
+    var touched by remember(player) { mutableIntStateOf(0) }
+    val latestOnControls by rememberUpdatedState(onControlsVisible)
+
+    DisposableEffect(player) {
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                playing = isPlaying
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                ended = playbackState == Player.STATE_ENDED
+                if (player.duration > 0) duration = player.duration
+                if (ended) latestOnControls(true)
+            }
+        }
+        player.addListener(listener)
+        onDispose { player.removeListener(listener) }
+    }
+    // Every frame, so the thumb and the wave move smoothly rather than in quarter-second steps.
+    LaunchedEffect(player) {
+        while (true) {
+            withFrameNanos { }
+            if (!scrubbing) position = player.currentPosition.coerceAtLeast(0L)
+            if (player.duration > 0) duration = player.duration
+        }
+    }
+    LaunchedEffect(player, speeding) { player.setPlaybackSpeed(if (speeding) 2f else 1f) }
+    // Out of the way a few seconds after the last touch, while something is actually playing.
+    LaunchedEffect(controlsVisible, playing, scrubbing, touched) {
+        if (controlsVisible && playing && !scrubbing) {
+            delay(CONTROLS_HIDE_MS)
+            latestOnControls(false)
+        }
+    }
+    LaunchedEffect(flash) {
+        if (flash != null) {
+            delay(SEEK_FLASH_MS)
+            flash = null
+        }
+    }
+
+    fun togglePlay() {
+        touched++
+        when {
+            ended -> {
+                player.seekTo(0L)
+                player.play()
+            }
+            player.isPlaying -> player.pause()
+            else -> player.play()
+        }
+    }
+
+    // Two fingers pinch and pan the picture. Scaled about the middle and held to the growth past the
+    // frame, so a zoomed video can be moved to any edge it has grown past rather than having its top
+    // pinned to the screen's.
     var zoom by remember(uri) { mutableFloatStateOf(1f) }
     var panX by remember(uri) { mutableFloatStateOf(0f) }
     var panY by remember(uri) { mutableFloatStateOf(0f) }
     var frame by remember { mutableStateOf(IntSize.Zero) }
+    // Where the last finger came down, and where the seek bar starts, both against the root: a drag
+    // that starts on the bar is a scrub, never a swipe to the next picture.
+    var downY by remember { mutableFloatStateOf(-1f) }
+    var boxTopInRoot by remember { mutableFloatStateOf(0f) }
+    var barTopInRoot by remember { mutableFloatStateOf(Float.MAX_VALUE) }
     Box(
         modifier = Modifier
             .fillMaxSize()
             .onSizeChanged { frame = it }
-            // Before the player's own controls, which are a platform view and would otherwise take
-            // the whole gesture: a clip in the middle of a stack was the one thing in it that could
-            // not be swiped past. See [stepSwipe] on why this one needs the initial pass.
+            .onGloballyPositioned { boxTopInRoot = it.positionInRoot().y }
+            // Ahead of the swipe below in the chain, so it has seen the finger before the swipe
+            // asks whether it may take it.
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    downY = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial).position.y
+                }
+            }
+            // On the initial pass, ahead of the controls drawn over the clip, or a clip in the
+            // middle of a stack would be the one thing in it that could not be swiped past.
             .stepSwipe(
                 swipe = swipe,
                 onStep = onStep,
                 canStep = canStep,
                 pass = PointerEventPass.Initial,
-                atRest = { zoom <= 1f },
+                atRest = {
+                    val onBar = controlsVisible && downY >= 0f && downY + boxTopInRoot >= barTopInRoot
+                    zoom <= 1f && !onBar && !speeding
+                },
             )
             .pointerInput(uri) {
                 awaitEachGesture {
@@ -1514,15 +1606,16 @@ private fun VideoPlayer(
             factory = { ctx ->
                 (LayoutInflater.from(ctx).inflate(R.layout.video_player_texture, null) as PlayerView).apply {
                     this.player = player
-                    useController = true
+                    // Our own controls are drawn over it, below.
+                    useController = false
                     layoutParams = ViewGroup.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT,
                     )
                 }
             },
-            // The picture alone is transformed, not the player: the controls stay where a thumb
-            // expects them however far in the video has been zoomed.
+            // The picture alone is transformed: the controls stay where a thumb expects them
+            // however far in the video has been zoomed.
             update = { view ->
                 view.videoSurfaceView?.apply {
                     scaleX = zoom
@@ -1533,8 +1626,99 @@ private fun VideoPlayer(
             },
             modifier = Modifier.fillMaxSize(),
         )
+
+        // Taps, double-taps and holds over the picture. Beneath the controls, so the play button
+        // and the seek bar take their own touches first.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(player) {
+                    fun side(x: Float): Int = when {
+                        x < size.width * EDGE_ZONE -> -1
+                        x > size.width * (1f - EDGE_ZONE) -> 1
+                        else -> 0
+                    }
+                    detectTapGestures(
+                        onTap = {
+                            touched++
+                            latestOnControls(!controlsVisible)
+                        },
+                        onDoubleTap = { at ->
+                            touched++
+                            when (side(at.x)) {
+                                -1 -> {
+                                    player.seekTo((player.currentPosition - SEEK_STEP_MS).coerceAtLeast(0L))
+                                    flash = false to "−10s"
+                                }
+                                1 -> {
+                                    val end = player.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
+                                    player.seekTo((player.currentPosition + SEEK_STEP_MS).coerceAtMost(end))
+                                    flash = true to "+10s"
+                                }
+                                else -> togglePlay()
+                            }
+                        },
+                        // Either edge, held: double speed for exactly as long as the finger stays.
+                        onLongPress = { at ->
+                            if (side(at.x) != 0) {
+                                speeding = true
+                                if (!player.isPlaying) player.play()
+                            }
+                        },
+                        onPress = {
+                            tryAwaitRelease()
+                            speeding = false
+                        },
+                    )
+                },
+        )
+
+        SeekFlash(
+            text = flash?.takeIf { !it.first }?.second,
+            modifier = Modifier.align(Alignment.CenterStart).padding(start = 40.dp),
+        )
+        SeekFlash(
+            text = flash?.takeIf { it.first }?.second,
+            modifier = Modifier.align(Alignment.CenterEnd).padding(end = 40.dp),
+        )
+        SpeedBadge(
+            visible = speeding,
+            modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 72.dp),
+        )
+
+        VideoControlsOverlay(
+            visible = controlsVisible,
+            playing = playing,
+            ended = ended,
+            positionMs = position,
+            durationMs = duration,
+            onTogglePlay = ::togglePlay,
+            onScrub = { ms ->
+                touched++
+                scrubbing = true
+                position = ms
+                player.seekTo(ms)
+            },
+            onScrubEnd = { ms ->
+                player.seekTo(ms)
+                position = ms
+                scrubbing = false
+            },
+            barModifier = Modifier.onGloballyPositioned { barTopInRoot = it.positionInRoot().y },
+            modifier = Modifier.fillMaxSize(),
+        )
     }
 }
+
+/** How long the controls stay up after the last touch while the clip plays. */
+private const val CONTROLS_HIDE_MS = 3_000L
+
+/** How far a double-tap on either side jumps, and how long the jump is shown for. */
+private const val SEEK_STEP_MS = 10_000L
+private const val SEEK_FLASH_MS = 650L
+
+/** How much of the width, on each side, counts as an edge for double-tap seeking and hold-for-2×. */
+private const val EDGE_ZONE = 0.3f
 
 /** How far a video can be pinched in. */
 private const val VIDEO_MAX_ZOOM = 5f

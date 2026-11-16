@@ -99,6 +99,8 @@ fun ChatWallpaper(
      * scribbling over it would be the app overruling that choice.
      */
     photoUri: String? = null,
+    /** Where the photo records itself, blurred, for the bubbles over it — see [LocalWallpaperGlass]. */
+    glass: ChatBackdrop? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val colors = useChatWallpaperColors()
@@ -116,7 +118,7 @@ fun ChatWallpaper(
                 // Cropped rather than fitted: a wallpaper with letterboxing at the top and bottom
                 // is not a wallpaper.
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().wallpaperGlassSource(glass),
             )
         }
         if (brush != null) {

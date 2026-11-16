@@ -53,6 +53,8 @@ class RustCallTransport(private val call: FaceTimeCall) : CallTransport {
 
     override val remoteHandles: List<String> = call.remoteHandles()
 
+    override suspend fun currentHandles(): List<String> = call.currentHandles()
+
     override val sendAudioPayload: AudioPayload =
         if (CallAudioCodecs.evs != null) AudioPayload.EVS else AudioPayload.AAC_ELD
 

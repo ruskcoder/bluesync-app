@@ -69,15 +69,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.automirrored.rounded.ScreenShare
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
-import androidx.compose.material.icons.rounded.Call
-import androidx.compose.material.icons.rounded.CallEnd
+import androidx.compose.material.icons.outlined.Call
+import androidx.compose.material.icons.outlined.CallEnd
 import androidx.compose.material.icons.rounded.Cameraswitch
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.PersonAdd
-import androidx.compose.material.icons.rounded.Videocam
-import androidx.compose.material.icons.rounded.VideocamOff
+import androidx.compose.material.icons.outlined.Videocam
+import androidx.compose.material.icons.outlined.VideocamOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -151,6 +151,7 @@ import com.ruskcoder.messages.data.repository.ContactsRepository
 import com.ruskcoder.messages.imessage.Handles
 import com.ruskcoder.messages.ui.components.AppBottomSheet
 import com.ruskcoder.messages.ui.components.Avatar
+import com.ruskcoder.messages.ui.components.GroupAvatar
 import com.ruskcoder.messages.ui.components.ControlBlur
 import com.ruskcoder.messages.ui.components.ControlTint
 import com.ruskcoder.messages.ui.components.FrostedBackground
@@ -505,7 +506,7 @@ private fun LabeledCallButton(icon: ImageVector, label: String, style: CallButto
 private fun micStyle(muted: Boolean) = if (muted) CallButtonStyle.Off else CallButtonStyle.MicOn
 private fun micIcon(muted: Boolean) = if (muted) Icons.Rounded.MicOff else Icons.Rounded.Mic
 private fun cameraStyle(on: Boolean) = if (on) CallButtonStyle.CameraOn else CallButtonStyle.Off
-private fun cameraIcon(on: Boolean) = if (on) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff
+private fun cameraIcon(on: Boolean) = if (on) Icons.Outlined.Videocam else Icons.Outlined.VideocamOff
 private fun toggleStyle(on: Boolean) = if (on) CallButtonStyle.On else CallButtonStyle.Glass
 
 /**
@@ -552,9 +553,9 @@ private fun RingingControls(state: CallUiState, controls: CallControls, modifier
         }
         Spacer(Modifier.height(36.dp))
         Row(Modifier.fillMaxWidth().padding(horizontal = 48.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-            LabeledCallButton(Icons.Rounded.CallEnd, "Decline", CallButtonStyle.End, onClick = controls.onDecline)
+            LabeledCallButton(Icons.Outlined.CallEnd, "Decline", CallButtonStyle.End, onClick = controls.onDecline)
             LabeledCallButton(
-                if (state.cameraOn) Icons.Rounded.Videocam else Icons.Rounded.Call,
+                if (state.cameraOn) Icons.Outlined.Videocam else Icons.Outlined.Call,
                 "Accept",
                 CallButtonStyle.Accept,
             ) { controls.onAccept(state.cameraOn) }
@@ -569,8 +570,14 @@ private fun RingingControls(state: CallUiState, controls: CallControls, modifier
 @Composable
 private fun RingingScreen(state: CallUiState, controls: CallControls) {
     FrostedBackground(image = CallBackdrop.image) {
-        CallerHeader(state, Modifier.align(Alignment.Center))
-        RingingControls(state, controls, Modifier.align(Alignment.BottomCenter))
+        // Stacked rather than overlaid: a long name (a group with no name of its own) takes room
+        // from above the buttons instead of running under them.
+        Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+            Box(Modifier.fillMaxWidth().weight(1f).padding(top = 24.dp), contentAlignment = Alignment.Center) {
+                CallerHeader(state, Modifier)
+            }
+            RingingControls(state, controls)
+        }
     }
 }
 
@@ -1007,7 +1014,7 @@ private fun VideoCallScreen(state: CallUiState, cameraAllowed: Boolean, controls
                         controls.onMute(!state.muted)
                     }
                     CallButton(Icons.Rounded.MoreHoriz, "More", CallButtonStyle.Glass, SideButton, SideIcon) { optionsOpen = true }
-                    CallButton(Icons.Rounded.CallEnd, "End", CallButtonStyle.End, SideButton, SideIcon, controls.onHangUp)
+                    CallButton(Icons.Outlined.CallEnd, "End", CallButtonStyle.End, SideButton, SideIcon, controls.onHangUp)
                 }
             }
         }
@@ -1183,6 +1190,8 @@ private fun AudioCallScreen(state: CallUiState, controls: CallControls) {
                     color = Color.White,
                     fontSize = 32.sp,
                     textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(horizontal = 32.dp),
                 )
                 Spacer(Modifier.height(4.dp))
@@ -1210,7 +1219,7 @@ private fun AudioCallScreen(state: CallUiState, controls: CallControls) {
                             }
                         }
                         Spacer(Modifier.height(if (compact) 32.dp else 56.dp))
-                        CallButton(Icons.Rounded.CallEnd, "End", CallButtonStyle.End, size = button, onClick = controls.onHangUp)
+                        CallButton(Icons.Outlined.CallEnd, "End", CallButtonStyle.End, size = button, onClick = controls.onHangUp)
                     }
                 }
             }
@@ -1375,7 +1384,15 @@ private fun CallTitle(state: CallUiState, modifier: Modifier, avatar: Boolean) {
             CallerAvatar(state, 64.dp, pulsing = ringing(state.phase))
             Spacer(Modifier.height(10.dp))
         }
-        Text(state.displayName, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+        Text(
+            state.displayName,
+            color = Color.White,
+            fontSize = 20.sp,
+            fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
         Spacer(Modifier.height(2.dp))
         Text(statusLine(state), color = Color.White.copy(alpha = 0.8f), fontSize = 15.sp, style = Tabular)
     }
@@ -1432,6 +1449,8 @@ private fun CallerHeader(state: CallUiState, modifier: Modifier) {
             fontSize = 28.sp,
             fontWeight = FontWeight.SemiBold,
             textAlign = TextAlign.Center,
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis,
         )
         Spacer(Modifier.height(6.dp))
         Text(statusLine(state), color = Color.White.copy(alpha = 0.7f), fontSize = 16.sp, textAlign = TextAlign.Center, style = Tabular)
@@ -1442,12 +1461,24 @@ private fun CallerHeader(state: CallUiState, modifier: Modifier) {
 @Composable
 private fun CallerAvatar(state: CallUiState, size: Dp, pulsing: Boolean = false) {
     Box(if (pulsing) Modifier.pulse() else Modifier) {
-        Avatar(
-            initials = initials(state.displayName),
-            color = state.avatarColor?.toComposeColor() ?: NeutralAvatar,
-            size = size,
-            photoUri = state.photoUri,
-        )
+        if (state.members.size >= 2) {
+            // A group wears what the chat list gives it: its photo, else two of its members' faces.
+            GroupAvatar(
+                members = state.members,
+                fallbackInitials = initials(state.displayName),
+                fallbackColor = state.avatarColor?.toComposeColor() ?: NeutralAvatar,
+                size = size,
+                ringColor = Color.Black.copy(alpha = 0.35f),
+                photoUri = state.photoUri,
+            )
+        } else {
+            Avatar(
+                initials = initials(state.displayName),
+                color = state.avatarColor?.toComposeColor() ?: NeutralAvatar,
+                size = size,
+                photoUri = state.photoUri,
+            )
+        }
     }
 }
 

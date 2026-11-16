@@ -204,6 +204,34 @@ enum FMFPayload {
     }
 }
 
+/// The push that says someone has shared their location: who, and the url to import to see them.
+///
+/// The same exchange as [`FindMyClient::handle`], for a client with no iCloud Keychain to build a
+/// whole `FindMyClient` from, which also leaves the choice of whether to import to the caller.
+pub async fn receive_mapping_packet(identity: &IdentityManager, msg: APSMessage) -> Result<Option<(String, String)>, PushError> {
+    let Some(IDSRecvMessage { message_unenc: Some(message), topic, token: Some(token), target: Some(target), sender: Some(sender), uuid: Some(uuid), .. }) = identity.receive_message(msg, &["com.apple.private.alloy.fmf", "com.apple.private.alloy.fmd"]).await? else { return Ok(None) };
+    let FMFPayload::MappingPacket { p } = message.plist()?;
+
+    let targets = identity.cache.lock().await.get_targets(&topic, &target, &[sender.clone()], &[MessageTarget::Token(token)])?;
+    identity.send_message(topic, IDSSendMessage {
+        sender: target.clone(),
+        raw: Raw::None,
+        send_delivered: false,
+        command: 244,
+        no_response: true,
+        id: Uuid::new_v4().to_string().to_uppercase(),
+        scheduled_ms: None,
+        queue_id: None,
+        relay: None,
+        extras: Dictionary::from_iter([
+            // response for
+            ("rI".to_string(), Value::Data(uuid.to_vec()))
+        ]),
+    }, targets).await?;
+
+    Ok(Some((sender, p)))
+}
+
 pub struct FindMyClient<P: AnisetteProvider> {
     pub conn: APSConnection,
     pub identity: IdentityManager,

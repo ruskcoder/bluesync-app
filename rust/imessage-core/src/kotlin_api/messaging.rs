@@ -430,6 +430,19 @@ pub struct AttachmentInfo {
 /// Everything that can arrive from Apple, flattened for the syncer to write straight into Room.
 #[derive(uniffi::Enum)]
 pub enum IncomingEvent {
+    /// Someone is signing in to this Apple Account elsewhere and Apple is asking this device.
+    SignInRequest {
+        txn_id: String,
+        title: String,
+        /// Apple's wording, with `%loc%` where the place goes.
+        body: String,
+        latitude: f32,
+        longitude: f32,
+        /// The six digits to type on the other device, when this build can make them.
+        code: Option<String>,
+    },
+    /// That sign-in was answered or abandoned, so its notification is out of date.
+    SignInCancelled { txn_id: String },
     Text {
         guid: String,
         chat: ChatTarget,
@@ -1169,6 +1182,32 @@ impl Session {
         Ok(())
     }
 
+    /// Logs what Apple's directory says about Focus key sharing for us and for `handles`: how many
+    /// devices each address has on the key-sharing service, and whether this device is one of ours.
+    /// A sharer's iPhone sends keys to exactly the devices this lookup returns, so a missing token
+    /// here is the whole answer to "why does nobody's Focus ever show up".
+    async fn focus_diagnostics(&self, handles: &[String]) {
+        const TOPIC: &str = "com.apple.private.alloy.status.keysharing";
+        let Ok(client) = self.require_client().await else { return };
+        let mine = client.identity.get_handles().await;
+        let Some(me) = mine.first().cloned() else { return };
+        let token = self.conn.get_token().await.to_vec();
+        let mut lookup = mine.clone();
+        lookup.extend(handles.iter().cloned());
+        for topic in [TOPIC, "com.apple.madrid"] {
+            match client.identity.targets_for_handles(topic, &lookup, &me).await {
+                Ok(targets) => {
+                    for who in &lookup {
+                        let devices = targets.iter().filter(|t| &t.participant == who).collect::<Vec<_>>();
+                        let this_device = devices.iter().any(|t| t.delivery_data.push_token == token);
+                        info!("focus diag: {topic} {who}: {} device(s), this device listed: {this_device}", devices.len());
+                    }
+                }
+                Err(err) => warn!("focus diag: lookup on {topic} failed: {err}"),
+            }
+        }
+    }
+
     /// Offer a push to the presence client, and translate whatever it makes of it.
     ///
     /// Most pushes are not presence at all and this returns `None` for them in a topic comparison.
@@ -1253,6 +1292,15 @@ impl Session {
                         }
                         Err(broadcast::error::RecvError::Closed) => return None,
                     };
+
+                    if let Some(sign_in) = self.sign_in_event(message.clone()).await {
+                        return Some(sign_in);
+                    }
+
+                    // The message client has never heard of this topic and would only drop it.
+                    if self.receive_find_my_invite(&client, message.clone()).await {
+                        continue;
+                    }
 
                     // Presence first, on a clone: a Focus change rides its own encrypted channel
                     // and the key-sharing that sets that channel up rides IDS topics the message
@@ -1596,6 +1644,38 @@ impl Session {
         // Assigned rather than dropped-then-assigned: the old token's unsubscribe goes out as it
         // falls out of this slot, after the new interest has already been registered.
         *self.focus_interest.lock().await = token;
+        Ok(())
+    }
+
+    /// Re-read the current Focus status of the person behind `handles`, as opening their
+    /// conversation does on an iPhone.
+    ///
+    /// A status already delivered is not delivered again by an ordinary subscription, so one that
+    /// went missing would otherwise stay missing until they next change their Focus. The answer, if
+    /// there is one, comes back as an ordinary [`IncomingEvent::FocusStatus`].
+    pub async fn refresh_focus_status(&self, handles: Vec<String>) -> Result<()> {
+        let Some(presence) = self.presence().await else {
+            return Ok(());
+        };
+        let shared = presence.shared_handles().await;
+        let wanted = shared
+            .iter()
+            .filter(|from| handles.iter().any(|h| same_handle(h, from)))
+            .cloned()
+            .collect::<Vec<_>>();
+        if wanted.is_empty() {
+            self.focus_diagnostics(&handles).await;
+            // The usual reason the line never appears: their phone has never shared its Focus key
+            // with this device, so there is no channel to read. Nothing here can ask for one.
+            info!(
+                "focus: {:?} has not shared a Focus channel with this device ({} channels shared in all)",
+                handles,
+                shared.len()
+            );
+            return Ok(());
+        }
+        let refreshed = presence.refresh_handles(&wanted).await?;
+        info!("focus: re-reading {refreshed} channel(s) for {wanted:?}");
         Ok(())
     }
 

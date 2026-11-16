@@ -3,6 +3,13 @@ package com.ruskcoder.messages.ui.components
 import android.media.MediaPlayer
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
+import com.ruskcoder.messages.transcribe.TimedWord
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -42,6 +49,22 @@ import com.ruskcoder.messages.util.formatDuration
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
+/**
+ * Where a voice bubble gets the times of its transcript's words from, and how it asks for them.
+ *
+ * A composition local rather than another parameter through every bubble style, the same way
+ * [LocalAttachmentRetry] is: only the conversation screen has the transcriber to ask.
+ */
+class VoiceWordTimes(
+    val words: (uri: String) -> List<TimedWord>?,
+    val ensure: (uri: String, hasTranscript: Boolean) -> Unit,
+)
+
+val LocalVoiceWordTimes = compositionLocalOf<VoiceWordTimes?> { null }
+
+/** How fast a held play button plays. */
+private const val HELD_SPEED = 2f
+
 /** How often the progress bar is asked where the clip has got to. */
 private const val PROGRESS_MS = 60L
 
@@ -80,6 +103,10 @@ fun VoiceMessage(
     var player by remember(uri) { mutableStateOf<MediaPlayer?>(null) }
     var playing by remember(uri) { mutableStateOf(false) }
     var elapsed by remember(uri) { mutableFloatStateOf(0f) }
+    // True while the play button is being held down, which plays at double speed.
+    var fast by remember(uri) { mutableStateOf(false) }
+    val wordTimes = LocalVoiceWordTimes.current
+    val words = wordTimes?.words?.invoke(uri)
 
     // Everything goes when the row is disposed — scrolled away, or the conversation closed.
     DisposableEffect(uri) {
@@ -138,8 +165,26 @@ fun VoiceMessage(
             playing = false
         }
         active.start()
+        // Always back to normal speed on a fresh start: a hold that ended while the clip was
+        // paused has had nowhere to put the change.
+        setSpeed(active, if (fast) HELD_SPEED else 1f)
         playing = true
+        wordTimes?.ensure?.invoke(uri, !transcript.isNullOrBlank())
         onPlay?.invoke()
+    }
+
+    // Held: starts the clip if it is not going, and plays it at double speed until let go.
+    fun hold() {
+        fast = true
+        val existing = player
+        if (existing == null || !existing.isPlaying) toggle()
+        player?.takeIf { it.isPlaying }?.let { setSpeed(it, HELD_SPEED) }
+    }
+
+    fun letGo() {
+        if (!fast) return
+        fast = false
+        player?.takeIf { it.isPlaying }?.let { setSpeed(it, 1f) }
     }
 
     // Dragging along the waveform moves the clip to that point. Works whether or not it is playing:
@@ -164,7 +209,20 @@ fun VoiceMessage(
             Surface(shape = CircleShape, color = accent, modifier = Modifier.size(32.dp)) {
                 Box(
                     contentAlignment = Alignment.Center,
-                    modifier = Modifier.size(32.dp).clickable(onClick = ::toggle),
+                    modifier = Modifier
+                        .size(32.dp)
+                        // Tap to play or pause; hold to listen at double speed for as long as the
+                        // finger stays down.
+                        .pointerInput(uri) {
+                            detectTapGestures(
+                                onTap = { toggle() },
+                                onLongPress = { hold() },
+                                onPress = {
+                                    tryAwaitRelease()
+                                    letGo()
+                                },
+                            )
+                        },
                 ) {
                     Icon(
                         if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
@@ -188,7 +246,8 @@ fun VoiceMessage(
             Spacer(modifier = Modifier.width(8.dp))
             // Counts down as it plays, the way every voice note does, and shows the whole length at rest.
             Text(
-                formatDuration(if (playing) (length - elapsed).coerceAtLeast(0f) else length),
+                (if (fast) "2× " else "") +
+                    formatDuration(if (playing) (length - elapsed).coerceAtLeast(0f) else length),
                 color = muted,
                 style = MaterialTheme.typography.labelSmall,
             )
@@ -196,6 +255,10 @@ fun VoiceMessage(
 
         Transcript(
             transcript = transcript,
+            // Lit word by word only once the clip is under way — at rest the transcript reads as
+            // plain text, all of it at full strength.
+            words = words?.takeIf { playing || elapsed > 0f },
+            elapsedMs = (elapsed * 1000f).toLong(),
             transcribing = transcribing,
             failed = transcriptFailed,
             needsModel = transcriptNeedsModel,
@@ -225,6 +288,9 @@ fun VoiceMessage(
 @Composable
 private fun Transcript(
     transcript: String?,
+    /** The transcript's words with their times, while the clip is playing; null otherwise. */
+    words: List<TimedWord>?,
+    elapsedMs: Long,
     transcribing: Boolean,
     failed: Boolean,
     needsModel: Boolean,
@@ -250,6 +316,21 @@ private fun Transcript(
                 style = MaterialTheme.typography.labelSmall,
                 fontStyle = FontStyle.Italic,
             )
+        } else if (words != null) {
+            // Everything greyed while it plays, and each word brought up to full strength once it
+            // has been said — so the text keeps pace with the voice.
+            val said = text
+            val unsaid = text.copy(alpha = 0.38f)
+            val lit = words.count { it.startMs <= elapsedMs }
+            val styled = remember(words, lit, said, unsaid) {
+                buildAnnotatedString {
+                    words.forEachIndexed { index, word ->
+                        if (index > 0) append(' ')
+                        withStyle(SpanStyle(color = if (index < lit) said else unsaid)) { append(word.text) }
+                    }
+                }
+            }
+            Text(styled, style = MaterialTheme.typography.bodySmall)
         } else {
             Text(transcript, color = text, style = MaterialTheme.typography.bodySmall)
         }
@@ -299,6 +380,11 @@ private fun Transcript(
             fontWeight = FontWeight.Medium,
         )
     }
+}
+
+/** Changes how fast [player] plays. Only safe while it is playing: set on a paused one it would start. */
+private fun setSpeed(player: MediaPlayer, speed: Float) {
+    runCatching { player.playbackParams = player.playbackParams.setSpeed(speed) }
 }
 
 /** The gap between the clip and what it says. */

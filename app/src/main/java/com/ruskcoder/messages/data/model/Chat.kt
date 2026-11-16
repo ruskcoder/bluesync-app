@@ -64,6 +64,8 @@ data class ChatRecord(
     val sharedWallpaperUri: String? = null,
     val localWallpaperUri: String? = null,
     val wallpaperOff: Boolean = false,
+    /** What this device knows about the shared background; see [SharedWallpaper]. */
+    val sharedWallpaper: SharedWallpaper = SharedWallpaper.UNKNOWN,
 )
 
 /**
@@ -147,6 +149,8 @@ data class Chat(
     val sharedWallpaperUri: String? = null,
     val localWallpaperUri: String? = null,
     val wallpaperOff: Boolean = false,
+    /** What this device knows about the shared background; see [SharedWallpaper]. */
+    val sharedWallpaper: SharedWallpaper = SharedWallpaper.UNKNOWN,
 )
 
 /**
@@ -163,3 +167,20 @@ fun Chat.readReceiptsOn(settings: Settings): Boolean = readReceipts ?: settings.
 
 /** Whether typing indicators go out for this conversation: its own say if it has one, else the app's. */
 fun Chat.typingIndicatorsOn(settings: Settings): Boolean = typingIndicators ?: settings.typingIndicators
+
+/**
+ * What this device knows about a conversation's shared (Apple) background.
+ *
+ * Apple only ever pushes a background when somebody changes it, and nothing asks for the current
+ * one, so "no picture here" has three different meanings that the wallpaper row has to tell apart.
+ */
+enum class SharedWallpaper {
+    /** Nothing announced since this device joined: there may well be one on the iPhone. */
+    UNKNOWN,
+    /** Announced, but the picture never came down: there is one, and it can be fetched again. */
+    NOT_DOWNLOADED,
+    /** Announced and downloaded: [ChatRecord.sharedWallpaperUri] is the picture. */
+    READY,
+    /** Somebody took it off: the conversation has no shared background. */
+    REMOVED,
+}

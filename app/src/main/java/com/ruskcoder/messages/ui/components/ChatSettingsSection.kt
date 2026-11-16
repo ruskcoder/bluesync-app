@@ -44,6 +44,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.ui.text.font.FontWeight
 import com.ruskcoder.messages.data.repository.ChatRepository
+import com.ruskcoder.messages.MessagesApp
+import com.ruskcoder.messages.data.model.SharedWallpaper
+import com.ruskcoder.messages.imessage.IMessageSyncer
+import android.widget.Toast
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import java.util.concurrent.TimeUnit
 
 /**
@@ -81,6 +87,8 @@ fun ChatSettingsSection(
     val context = LocalContext.current
     var snoozeOpen by remember { mutableStateOf(false) }
     var blockOpen by remember { mutableStateOf(false) }
+    var fetchingWallpaper by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
 
     val pickWallpaper = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
@@ -119,20 +127,44 @@ fun ChatSettingsSection(
             },
             onClick = { chatRepository.setMuted(chat.id, !chat.muted) },
         )
-        // A tap always picks a picture of your own. What the conversation shares stays underneath
-        // it, so the line under the title offers the two ways back: to the shared one, or to the
-        // app's own wallpaper.
+        // A tap always picks a picture of your own. The line under the title says what shows, and
+        // always offers the way to Apple's background (the one the iPhone shows) and, unless it is
+        // already showing, the app's own.
         //
-        // "Use shared" is offered even before a shared background has arrived: one set before this
-        // device joined is never sent again, and choosing it means the next one shows.
-        val useShared = "Use shared" to { chatRepository.useSharedWallpaper(chat.id) }
+        // Apple's link depends on what this device knows (see [SharedWallpaper]). Downloaded, it
+        // switches to it. Otherwise it is "Fetch from Apple", because the row can't know there
+        // isn't one: Apple only sends a background when somebody changes it, so one set before
+        // this device joined, or one whose download failed, looks exactly like "none".
+        val apple = chat.sharedWallpaper
+        val useApple = if (apple == SharedWallpaper.READY) {
+            "Use Apple's" to { chatRepository.useSharedWallpaper(chat.id) }
+        } else {
+            (if (fetchingWallpaper) "Fetching…" else "Fetch from Apple") to {
+                if (!fetchingWallpaper) {
+                    fetchingWallpaper = true
+                    scope.launch {
+                        val result = runCatching {
+                            (context.applicationContext as MessagesApp).container.imessageSyncer
+                                .fetchSharedBackground(chat.id)
+                        }.getOrDefault(IMessageSyncer.BackgroundFetch.FAILED)
+                        fetchingWallpaper = false
+                        if (result == IMessageSyncer.BackgroundFetch.DOWNLOADED) {
+                            chatRepository.useSharedWallpaper(chat.id)
+                        } else {
+                            Toast.makeText(context, fetchFailureText(result, apple), Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            }
+        }
         val useDefault = "Use default" to { chatRepository.setWallpaper(chat.id, null) }
         val wallpaperLine: Pair<String, List<Pair<String, () -> Unit>>> = when {
-            chat.localWallpaperUri != null -> "Custom" to listOf(useShared, useDefault)
-            chat.wallpaperOff -> "Default" to listOf(useShared)
-            chat.sharedWallpaperUri != null -> "Shared" to listOf(useDefault)
-            // Following the shared one, which nobody has set: the app's own until somebody does.
-            else -> "Default" to emptyList()
+            chat.localWallpaperUri != null -> "Custom" to listOf(useApple, useDefault)
+            chat.wallpaperOff -> "Default" to listOf(useApple)
+            apple == SharedWallpaper.READY -> "Apple's" to listOf(useDefault)
+            // Following Apple's, which this device hasn't got: the app's own shows meanwhile.
+            apple == SharedWallpaper.NOT_DOWNLOADED -> "Not downloaded" to listOf(useApple)
+            else -> "Default" to listOf(useApple)
         }
         ChatOption(
             icon = Icons.Outlined.Wallpaper,
@@ -263,6 +295,19 @@ private fun snoozeLabel(until: Long): String {
         hours < 24 -> "For another ${hours}h"
         else -> "For another ${TimeUnit.MILLISECONDS.toDays(left) + 1} days"
     }
+}
+
+/** Why "Fetch from Apple" came back without a picture, as a toast. */
+private fun fetchFailureText(result: IMessageSyncer.BackgroundFetch, known: SharedWallpaper): String = when (result) {
+    IMessageSyncer.BackgroundFetch.NOTHING_ANNOUNCED ->
+        if (known == SharedWallpaper.REMOVED) {
+            "The chat background was removed. A new one will show here when someone sets it."
+        } else {
+            "Apple hasn't sent this chat's background to this device yet. It'll show up the " +
+                "next time someone in the chat changes it."
+        }
+    IMessageSyncer.BackgroundFetch.NO_PICTURE -> "Apple's background for this chat has no picture to show."
+    else -> "Couldn't download the background. Try again in a moment."
 }
 
 private fun chatThemeDescription(theme: ChatThemeKey): String =

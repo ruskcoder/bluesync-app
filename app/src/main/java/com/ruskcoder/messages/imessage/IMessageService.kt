@@ -289,6 +289,8 @@ typealias LoginProgress = LoginStep
  * nothing written on it. Anything blank falls back to the type name here instead.
  */
 fun Throwable.describe(): String {
+    // UniFFI's own message for this one is `reason=…`, field name and all.
+    if (this is uniffi.imessage_core.ImException.Failed) return reason
     message?.takeIf { it.isNotBlank() }?.let { return it }
     return when (this) {
         is uniffi.imessage_core.ImException.NeedsHardware ->

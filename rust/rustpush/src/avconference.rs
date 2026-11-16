@@ -4916,7 +4916,12 @@ impl AVSession {
 
                     // A slope at all, so a report too thin to say whether the delay is growing is not
                     // read as one where it is not.
-                    let wants_upgrade = q13_slope.is_some()
+                    //
+                    // Only while video is going out. With none, nothing here tests the link: a call
+                    // with its camera off walked up to the top rung on replayed loss reports, and the
+                    // camera then came on at ~8.4Mbps and overran the socket.
+                    let wants_upgrade = (state.video_enabled || state.screen_enabled)
+                        && q13_slope.is_some()
                         && !q13_rising
                         && no_recent_packet_loss
                         && !blocked_by_ceiling
@@ -5928,8 +5933,9 @@ impl AVConfig {
                 // flag 4  -> payload 13   DTX/CN
                 // flag 8  -> payload 20   side/aux
                 // flag 64 -> payload 101
-                // default 0b1111
-                payloads: Some(0b1111),
+                // default 0b1111. Flag 2 (EVS) is left out: the stream group no longer offers 108,
+                // but this bitfield still did, and the iPhone kept sending EVS we can't decode.
+                payloads: Some(0b1101),
                 cipher_suites: Some(5),
             }),
             camera_u1: Some(VcMediaNegotiationBlobV2CameraSettingsU1 {

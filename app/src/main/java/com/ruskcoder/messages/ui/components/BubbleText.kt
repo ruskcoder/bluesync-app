@@ -142,14 +142,29 @@ fun BubbleText(
         }
         // A message that is nothing but the link is the card, the way Apple draws one; a sentence
         // with a link in it keeps its words and gets the card underneath.
+        // Inside a bubble that clips to its shape, the card runs out to the bubble's edges —
+        // the bubble is its mask — rather than sitting inset with fill around it.
+        val inset = LocalBubbleInset.current
         Column {
             val onlyTheLink = text.text.trim() == link.url
             if (!onlyTheLink) words()
-            CompositionLocalProvider(LocalLinkPreview provides null) {
+            CompositionLocalProvider(LocalLinkPreview provides null, LocalBubbleInset provides null) {
                 LinkPreviewCard(
                     preview = link,
                     textColor = color,
-                    modifier = if (onlyTheLink) Modifier else Modifier.padding(top = 6.dp),
+                    bled = inset != null,
+                    modifier = when {
+                        inset != null -> Modifier
+                            .padding(top = if (onlyTheLink) 0.dp else 8.dp)
+                            .bleed(
+                                start = inset.horizontal,
+                                end = inset.horizontal,
+                                top = if (onlyTheLink) inset.top else 0.dp,
+                                bottom = inset.bottom,
+                            )
+                        onlyTheLink -> Modifier
+                        else -> Modifier.padding(top = 6.dp)
+                    },
                 )
             }
         }

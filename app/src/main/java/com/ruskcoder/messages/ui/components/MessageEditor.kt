@@ -2,7 +2,6 @@ package com.ruskcoder.messages.ui.components
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -11,7 +10,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
@@ -20,6 +18,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -53,6 +52,11 @@ import com.ruskcoder.messages.ui.components.bubbles.useAppleBubbleColors
 import com.ruskcoder.messages.ui.components.bubbles.useGoogleBubbleColors
 import com.ruskcoder.messages.ui.components.bubbles.useWhatsAppBubbleColors
 import com.ruskcoder.messages.ui.theme.LocalSettings
+import androidx.compose.ui.graphics.GraphicsLayerScope
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.unit.Constraints
+import com.ruskcoder.messages.ui.components.bubbles.appleMaxRadius
+import kotlin.math.roundToInt
 
 /** The confirm/discard buttons, and the room the field gives up at each end to make space for them. */
 private val EditorButton = 38.dp
@@ -87,30 +91,50 @@ private const val MAX_LINES = 5
 private val FieldMaxCorner = 22.dp
 
 /**
+ * Where the bubble a field is standing in for sits inside its row, read live.
+ *
+ * Lambdas rather than numbers, and read in the field's own layout rather than in composition: the
+ * bubble is re-measured on every frame something moves it — new words after a save, the row settling
+ * its height — and the field has to land on wherever it actually is, not on where it was the last
+ * time the row happened to recompose.
+ */
+class EditorTarget(
+    val left: () -> Float,
+    val top: () -> Float,
+    val width: () -> Float,
+    val height: () -> Float,
+)
+
+/**
  * A message being rewritten, in the row it already occupies.
  *
- * Editing deliberately does not lift the message or blur the conversation the way the action menu
- * does. The menu is a question about a message and wants your whole attention; an edit is a
- * correction to one you can already see, and moving it to the middle of a dimmed screen to make
- * that correction meant losing the thing you were correcting it against. So the bubble stays in its
- * run and the row is what changes: the bubble stretches into a field with a discard on one side and
- * a confirm on the other, and the conversation carries on around it.
+ * Editing deliberately does not lift the message out of the conversation the way the action menu
+ * does: an edit is a correction to a message you can already see, so the bubble stays in its run
+ * and becomes the field, with a discard on one side and a confirm on the other.
  *
- * The field is outlined rather than filled. Filled in the bubble's own colour it still read as a
- * message — a bubble that had grown some buttons — and an edit in progress is not a message yet.
+ * It is one shape the whole way. At [progress] 0 the field *is* the bubble — its box, its fill, its
+ * corners, its words in the same place — and at 1 it is the send bar's glass stretched across the
+ * row. Everything in between is one interpolation of the other, so opening and saving are the same
+ * movement run in opposite directions, and the swap with the real bubble at 0 changes nothing but
+ * the tail. See [MessageThreadRow] for the two clocks that drive it.
+ *
+ * Confirm stays off until the words actually differ from the message: saving an edit that changes
+ * nothing would still go out as an edit, and mark the message "Edited" for no reason.
  */
 @Composable
 fun InlineMessageEditor(
     value: TextFieldValue,
     onValueChange: (TextFieldValue) -> Unit,
     colors: BubbleColors,
-    /** 0 with the bubble untouched, 1 with the field at full width. */
-    progress: Float,
-    /** How solid the field is; runs ahead of the stretch so the cross-fade finishes early. */
-    ink: Float,
-    /** The share of the row the bubble it is replacing took, so the stretch starts at its edge. */
-    startFraction: Float,
+    /** 0 at the bubble's shape and colour, 1 as the full-width glass field. */
+    progress: () -> Float,
+    /** How solid the field is — what the swap with the real bubble runs on. */
+    ink: () -> Float,
+    /** The bubble being stood in for, which is where the field starts and ends. */
+    target: EditorTarget,
     mine: Boolean,
+    /** Whether the draft differs from the message — the only state a save means anything in. */
+    canConfirm: Boolean,
     onCancel: () -> Unit,
     onConfirm: () -> Unit,
     modifier: Modifier = Modifier,
@@ -118,18 +142,31 @@ fun InlineMessageEditor(
     val density = LocalDensity.current
     val scale = LocalSettings.current.textScale()
     val keyboard = LocalSoftwareKeyboardController.current
-    // The buttons belong to the field, so they wait for it: nothing appears at the ends until the
-    // stretch has actually opened somewhere for them to appear in.
-    val buttons = ((progress - 0.45f) / 0.55f).coerceIn(0f, 1f)
+    val apple = LocalSettings.current.bubbleType == BubbleStyle.APPLE
+    // Read here, in the editor's own composition, for the things only composition can change — the
+    // colours and the corner. The row around it never reads the clock, so a frame of the morph
+    // recomposes this field and nothing else.
+    val m = progress()
     var fieldHeightPx by remember { mutableIntStateOf(0) }
-    // A stadium when it gets there, whatever the text has grown the field to: the corner it ends on
-    // is exactly half its own measured height.
-    val capsule = with(density) { (fieldHeightPx / 2f).toDp() }.coerceAtMost(FieldMaxCorner)
-    val corner = lerp(FieldStartCorner, if (fieldHeightPx > 0) capsule else FieldStartCorner, progress)
-    // Room for a few lines, then the field keeps its size and scrolls what it cannot show. Derived
-    // from the text-size setting rather than fixed, so turning the text up buys taller lines rather
-    // than fewer of them.
-    val maxHeight = BubblePaddingV * 2 + (LINE_DP * scale * MAX_LINES).dp
+    val halfHeight = with(density) { (fieldHeightPx / 2f).toDp() }
+    // The corner the bubble itself is drawn with, so the field starts and ends on it exactly: the
+    // Apple bubble's cap, which a one-line bubble's half-height undercuts, and for the other styles
+    // a corner near enough to theirs.
+    val bubbleCorner = if (apple) appleMaxRadius(scale) else FieldStartCorner
+    val corner = if (fieldHeightPx > 0) {
+        lerp(bubbleCorner, FieldMaxCorner, m).coerceAtMost(halfHeight)
+    } else {
+        bubbleCorner
+    }
+    val shape = RoundedCornerShape(corner)
+    // Room for a few lines, then the field keeps its size and scrolls what it cannot show — unless
+    // the message itself is longer than that, in which case the field is as tall as the bubble, or
+    // the two would not be the same shape at the moment one hands over to the other.
+    val linesHeight = BubblePaddingV * 2 + (LINE_DP * scale * MAX_LINES).dp
+    val maxHeight = maxOf(linesHeight, with(density) { target.height().toDp() })
+
+    val glassInk = if (composerGlassIsDark()) Color.White else MaterialTheme.colorScheme.onSurface
+    val textColor = androidx.compose.ui.graphics.lerp(colors.text, glassInk, m)
 
     val focusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) { focusRequester.requestFocus() }
@@ -138,71 +175,124 @@ fun InlineMessageEditor(
     // press for itself the way it does everywhere else.
     BackHandler { keyboard?.hide(); onCancel() }
 
-    Box(modifier = modifier.fillMaxWidth().padding(horizontal = BubbleRowInset)) {
-        EditorAction(
-            icon = Icons.Rounded.Close,
-            description = "Discard changes",
-            fill = MaterialTheme.colorScheme.surfaceVariant,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            onClick = { keyboard?.hide(); onCancel() },
-            // Bottom-aligned, not centred. On one line the two are the same place; on five, a
-            // button floating at the middle of a tall box has nothing to do with it, and the send
-            // bar has already established that the button belongs at the foot of the field.
-            modifier = Modifier.align(Alignment.BottomStart).appearing(buttons),
-        )
-        EditorAction(
-            icon = Icons.Rounded.Check,
-            description = "Save edit",
-            fill = colors.background,
-            tint = colors.text,
-            onClick = { keyboard?.hide(); onConfirm() },
-            modifier = Modifier.align(Alignment.BottomEnd).appearing(buttons),
-        )
-        Box(
-            modifier = Modifier
-                // Anchored to the side the bubble was on, so the stretch opens away from the
-                // message's own edge instead of sliding the whole thing across the row — and to the
-                // top of it, so a second line opens downward from where the message already starts
-                // rather than growing in both directions at once.
-                .align(if (mine) Alignment.TopEnd else Alignment.TopStart)
-                // The room the buttons move into. Taken from the field rather than added around it,
-                // which is what keeps the outer edges pinned while the middle narrows.
-                .padding(horizontal = EditorSlot * progress)
-                .fillMaxWidth(startFraction + (1f - startFraction) * progress)
-                .heightIn(max = maxHeight)
-                .graphicsLayer { alpha = ink }
-                .onSizeChanged { fieldHeightPx = it.height }
-                .clip(RoundedCornerShape(corner))
-                // Something to read the words against — the conversation's wallpaper is behind this
-                // — but not the bubble's fill, which would make it a bubble again.
-                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.94f))
-                .border(1.5.dp, colors.background, RoundedCornerShape(corner))
-                // The bubble's own padding, to the dip. Anything else and the field is a different
-                // height from the message it is standing in for, which reads as the bubble growing
-                // the moment you start editing it.
-                .padding(horizontal = BubblePaddingH, vertical = BubblePaddingV),
-        ) {
-            BasicTextField(
-                value = value,
-                onValueChange = onValueChange,
-                textStyle = LocalTextStyle.current.merge(
-                    TextStyle(
-                        color = MaterialTheme.colorScheme.onSurface,
-                        fontSize = (16 * scale).sp,
-                        lineHeight = (21 * scale).sp,
-                    ),
-                ),
-                cursorBrush = SolidColor(colors.background),
-                keyboardOptions = KeyboardOptions(
-                    capitalization = KeyboardCapitalization.Sentences,
-                    imeAction = ImeAction.Done,
-                ),
-                keyboardActions = KeyboardActions(onDone = { keyboard?.hide(); onConfirm() }),
-                // No `singleLine`, and no line cap: the field wraps, the box above grows with it
-                // until it hits its ceiling, and the field's own scroller takes over from there —
-                // keeping the caret in view as you type past the bottom.
-                modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
+    Layout(
+        modifier = modifier.fillMaxWidth(),
+        content = {
+            EditorAction(
+                icon = Icons.Rounded.Close,
+                description = "Discard changes",
+                fill = MaterialTheme.colorScheme.surfaceVariant,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                onClick = { keyboard?.hide(); onCancel() },
             )
+            EditorAction(
+                icon = Icons.Rounded.Check,
+                description = "Save edit",
+                fill = if (canConfirm) colors.background else MaterialTheme.colorScheme.surfaceVariant,
+                tint = if (canConfirm) colors.text else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                enabled = canConfirm,
+                onClick = { keyboard?.hide(); onConfirm() },
+            )
+            Box(
+                modifier = Modifier
+                    .heightIn(max = maxHeight)
+                    .graphicsLayer { alpha = ink() }
+                    .onSizeChanged { fieldHeightPx = it.height },
+            ) {
+                // Never the conversation's own recording. The field is *in* the conversation, so
+                // glass sampling that recording drew the recording into itself, without end, and
+                // took the renderer down with a stack overflow. What is actually behind the field is
+                // the wallpaper — the bubble it stands in for is hidden under it — so the wallpaper's
+                // own recording, which holds the photo and nothing drawn over it, is the true glass.
+                // With no photo there is nothing to blur, and the bar's flat film is what the glass
+                // would have come out as anyway.
+                CompositionLocalProvider(LocalChatBackdrop provides LocalWallpaperGlass.current) {
+                    ComposerGlass(shape = shape, modifier = Modifier.matchParentSize()) {}
+                }
+                // The bubble's own fill, laid over the glass and thinning as the field opens. At 0
+                // it hides the glass entirely and the field is the bubble's colour; at 1 it is gone.
+                // A cross-fade between the two materials rather than a blend of two colours, since
+                // one of them is a blur.
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .clip(shape)
+                        .background(colors.background.copy(alpha = colors.background.alpha * (1f - m))),
+                )
+                // The bubble's own padding, to the dip, and its own text style: the words have to
+                // be where the bubble's words are at the moment the two trade places.
+                Box(modifier = Modifier.padding(horizontal = BubblePaddingH, vertical = BubblePaddingV)) {
+                    BasicTextField(
+                        value = value,
+                        onValueChange = onValueChange,
+                        textStyle = LocalTextStyle.current.merge(
+                            TextStyle(
+                                color = textColor,
+                                fontSize = (16 * scale).sp,
+                                lineHeight = (21 * scale).sp,
+                            ),
+                        ),
+                        // Fades with the glass: a caret blinking in a field that is turning back
+                        // into a sent message says it is still being typed into.
+                        cursorBrush = SolidColor(colors.background.copy(alpha = ((m - 0.5f) * 2f).coerceIn(0f, 1f))),
+                        // The keyboard's own key is a return, the way it is in the send bar: saving
+                        // is the check's job, and a message can have more than one line.
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = KeyboardCapitalization.Sentences,
+                            imeAction = ImeAction.Default,
+                        ),
+                        // No `singleLine`: the field wraps, grows with the text until its ceiling,
+                        // and its own scroller takes over from there.
+                        modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
+                    )
+                }
+            }
+        },
+    ) { measurables, constraints ->
+        val p = progress()
+        val rowWidth = constraints.maxWidth
+        val inset = BubbleRowInset.toPx()
+        val slot = EditorSlot.toPx()
+        // Full width: the row less its margins, less a button's slot at each end.
+        val fullLeft = inset + slot
+        val fullWidth = (rowWidth - 2 * (inset + slot)).coerceAtLeast(1f)
+        // The bubble, where it has been measured. Until then a guess at its edge, which only ever
+        // stands for the frame before the first measurement lands.
+        val measured = target.width() > 0f
+        val bubbleWidth = if (measured) target.width() else fullWidth * 0.7f
+        val bubbleLeft = when {
+            measured -> target.left()
+            mine -> rowWidth - inset - bubbleWidth
+            else -> inset
+        }
+        val width = (bubbleWidth + (fullWidth - bubbleWidth) * p).roundToInt().coerceAtLeast(1)
+        val left = (bubbleLeft + (fullLeft - bubbleLeft) * p).roundToInt()
+        val top = target.top().roundToInt().coerceAtLeast(0)
+
+        val field = measurables[2].measure(
+            constraints.copy(minWidth = width, maxWidth = width, minHeight = 0),
+        )
+        val discard = measurables[0].measure(Constraints())
+        val confirm = measurables[1].measure(Constraints())
+        // As tall as the field and no taller. The buttons are a dip taller than a one-line field
+        // and hang that dip above it rather than growing the row: a row that changed height when
+        // its buttons arrived nudged the whole conversation as the edit opened.
+        layout(rowWidth, top + field.height) {
+            field.place(left, top)
+            // Bottom-aligned, not centred. On one line the two are the same place; on five, a
+            // button floating at the middle of a tall box has nothing to do with it.
+            val buttonTop = top + field.height - discard.height
+            // The buttons belong to the field, so they wait for it: nothing appears at the ends
+            // until the stretch has opened somewhere for them, and they are gone again before the
+            // field has closed back over where they stood.
+            val appear: GraphicsLayerScope.() -> Unit = {
+                val b = ((progress() - 0.45f) / 0.55f).coerceIn(0f, 1f)
+                alpha = b * ink()
+                scaleX = 0.6f + 0.4f * b
+                scaleY = 0.6f + 0.4f * b
+            }
+            discard.placeWithLayer(inset.roundToInt(), buttonTop, layerBlock = appear)
+            confirm.placeWithLayer(rowWidth - inset.roundToInt() - confirm.width, buttonTop, layerBlock = appear)
         }
     }
 }
@@ -234,6 +324,7 @@ private fun EditorAction(
     tint: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     Box(
         contentAlignment = Alignment.Center,
@@ -241,15 +332,8 @@ private fun EditorAction(
             .size(EditorButton)
             .clip(RoundedCornerShape(EditorButton / 2))
             .background(fill)
-            .clickable(onClick = onClick, onClickLabel = description),
+            .clickable(enabled = enabled, onClick = onClick, onClickLabel = description),
     ) {
         Icon(icon, contentDescription = description, tint = tint, modifier = Modifier.size(20.dp))
     }
-}
-
-/** How a button arrives once the field has opened room for it. */
-private fun Modifier.appearing(progress: Float): Modifier = graphicsLayer {
-    alpha = progress
-    scaleX = 0.6f + 0.4f * progress
-    scaleY = 0.6f + 0.4f * progress
 }

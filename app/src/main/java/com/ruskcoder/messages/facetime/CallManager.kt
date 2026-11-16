@@ -7,6 +7,9 @@ import android.util.Log
 import android.view.Surface
 import com.ruskcoder.messages.data.db.AppDatabase
 import com.ruskcoder.messages.data.db.toChatRecord
+import com.ruskcoder.messages.data.model.GroupMember
+import com.ruskcoder.messages.data.repository.ContactsRepository
+import com.ruskcoder.messages.data.repository.groupForCall
 import com.ruskcoder.messages.imessage.Handles
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -22,8 +25,16 @@ import kotlinx.coroutines.launch
 /** Identifies one remote video stream: a participant's camera or their screen. */
 data class StreamKey(val participant: Long, val source: VideoSource)
 
-/** Who a call is with, as the chat list shows them. */
-data class CallIdentity(val name: String, val photoUri: String? = null, val color: String? = null)
+/**
+ * Who a call is with, as the chat list shows them. [members] is a group's roster, for the two-face
+ * avatar the chat list draws when the group has no photo of its own; empty for a one-to-one.
+ */
+data class CallIdentity(
+    val name: String,
+    val photoUri: String? = null,
+    val color: String? = null,
+    val members: List<GroupMember> = emptyList(),
+)
 
 /** What the in-call UI draws for one remote video stream. */
 data class RemoteVideo(val key: StreamKey, val width: Int, val height: Int, val rotation: Int)
@@ -37,6 +48,8 @@ data class CallUiState(
     val photoUri: String? = null,
     /** The conversation's avatar colour, so the call wears the face the chat list does. */
     val avatarColor: String? = null,
+    /** A group conversation's roster, drawn as its two faces when it has no photo. */
+    val members: List<GroupMember> = emptyList(),
     /** Whether the call was offered or placed as a video call; decides the ringing UI. */
     val videoCall: Boolean,
     val muted: Boolean = false,
@@ -67,6 +80,10 @@ object CallManager {
 
     private const val TAG = "CallManager"
     private const val CONFIG_RETRY_MS = 1_000L
+    private const val CAMERA_MIN_BITRATE = 150_000
+    private const val CAMERA_MAX_BITRATE = 2_500_000
+    private const val SCREEN_MIN_BITRATE = 300_000
+    private const val SCREEN_MAX_BITRATE = 2_000_000
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private lateinit var appContext: Context
@@ -133,6 +150,7 @@ object CallManager {
             displayName = identity.name,
             photoUri = identity.photoUri,
             avatarColor = identity.color,
+            members = identity.members,
             videoCall = video,
             // A video call rings with the camera previewing, so you see yourself before answering.
             cameraOn = video,
@@ -161,7 +179,7 @@ object CallManager {
         openCallScreen()
         scope.launch {
             val identity = runCatching { identityFor(handles) }.getOrNull() ?: return@launch
-            _state.update { it?.copy(photoUri = identity.photoUri, avatarColor = identity.color) }
+            _state.update { it?.copy(photoUri = identity.photoUri, avatarColor = identity.color, members = identity.members) }
         }
         val backend = backend ?: run {
             finish("FaceTime isn't available on this device yet")
@@ -190,6 +208,9 @@ object CallManager {
 
     fun accept(video: Boolean) {
         val active = call ?: return
+        // Answered from two places at once (the call screen and Telecom, a headset, the notification):
+        // only the first counts. A second went on to join the call again and restart the camera.
+        if (state.value?.phase != CallPhase.RINGING_IN) return
         active.wantVideo = video
         active.transport.accept(video)
         // Mute chosen on the ringing screen only reaches the far end once there is a call to send it on.
@@ -199,7 +220,23 @@ object CallManager {
         if (video) active.startCamera() else active.stopCamera()
     }
 
+    /**
+     * Answered from outside the app (a headset button, a car, a watch): the call screen is how it is
+     * hung up, muted and seen, so it comes up with it.
+     */
+    fun acceptFromSystem(video: Boolean) {
+        if (state.value?.phase != CallPhase.RINGING_IN) return
+        accept(video)
+        runCatching { openCallScreen() }.onFailure { Log.w(TAG, "Couldn't bring the call screen up", it) }
+    }
+
     fun decline() {
+        // Declining is for a call still ringing; anything later is hanging up, which also leaves.
+        val phase = state.value?.phase
+        if (phase != null && phase != CallPhase.RINGING_IN) {
+            hangUp()
+            return
+        }
         call?.transport?.decline()
         _state.update { it?.copy(endedByMe = true) }
         finish(null)
@@ -224,13 +261,35 @@ object CallManager {
         val wanted = handles.map(Handles::key).toSet()
         if (wanted.isEmpty()) return null
         val chats = AppDatabase.get(appContext).chatDao().loadAll().map { it.toChatRecord() }
-        val match = if (wanted.size == 1) {
-            chats.firstOrNull { !it.group && Handles.key(it.id) in wanted }
+        if (wanted.size == 1) {
+            val match = chats.firstOrNull { !it.group && Handles.key(it.id) in wanted }
+            if (match != null && match.name.isNotBlank()) {
+                return CallIdentity(match.name, match.photoUri?.takeIf { it.isNotBlank() }, match.color)
+            }
         } else {
-            chats.firstOrNull { it.group && it.members.map { m -> Handles.key(m.id) }.toSet() == wanted }
+            groupForCall(wanted, chats)?.takeIf { it.name.isNotBlank() }?.let { match ->
+                return CallIdentity(
+                    match.name,
+                    match.groupPhotoUri?.takeIf { it.isNotBlank() },
+                    match.color,
+                    match.members,
+                )
+            }
         }
-        if (match == null || match.name.isBlank()) return null
-        return CallIdentity(match.name, match.photoUri?.takeIf { it.isNotBlank() }, match.color)
+        // No conversation with them here (or one still filed under their number): the address book
+        // names a one-to-one caller just the same.
+        val repo = ContactsRepository(appContext)
+        val book = runCatching { repo.loadContacts() }.getOrDefault(emptyList())
+        if (wanted.size == 1) {
+            val contact = repo.contactForHandle(handles.first(), book) ?: return null
+            return CallIdentity(contact.name, contact.photoUri?.takeIf { it.isNotBlank() }, contact.color)
+        }
+        // A group with no conversation of its own here: name it by its people, each from the address
+        // book or else by their handle.
+        val names = handles.distinctBy(Handles::key).map { h ->
+            repo.contactForHandle(h, book)?.name ?: Handles.display(h)
+        }
+        return CallIdentity(names.joinToString(", "))
     }
 
     fun hangUp() {
@@ -355,7 +414,7 @@ object CallManager {
 
     private fun finish(reason: String?) {
         CameraDump.reset()
-        _state.value?.let { recordInChat(it, reason) }
+        _state.value?.let { recordInChat(it, reason, call?.transport) }
         val active = call
         call = null
         active?.release()
@@ -385,7 +444,7 @@ object CallManager {
      * A call that never got as far as ringing anyone (FaceTime unavailable, the lookup failed) is
      * not a call anybody would expect to find there, and is left out.
      */
-    private fun recordInChat(s: CallUiState, reason: String?) {
+    private fun recordInChat(s: CallUiState, reason: String?, transport: CallTransport?) {
         if (s.phase == CallPhase.ENDED || recordedId == s.id) return
         recordedId = s.id
         val connectedAt = s.connectedAt
@@ -396,7 +455,7 @@ object CallManager {
         val title = if (missed) "Missed $kind" else kind
         val detail = when {
             connectedAt != null -> callLength(seconds)
-            missed -> "Tap to call back"
+            missed -> ""
             s.incoming -> "Declined"
             s.endedByMe -> "Cancelled"
             else -> "No answer"
@@ -404,9 +463,14 @@ object CallManager {
         val container = (appContext as com.ruskcoder.messages.MessagesApp).container
         val at = System.currentTimeMillis()
         scope.launch {
+            // Who the conversation says the call was with, now that it is over. A group call rings
+            // in with whoever the first messages named, often only the caller; filed with that
+            // list, a missed group call landed in the caller's one-to-one instead of the group.
+            val live = transport?.let { runCatching { it.currentHandles() }.getOrNull() }.orEmpty()
+            val handles = (s.handles + live).distinctBy(Handles::key)
             runCatching {
                 container.chatRepository.recordCall(
-                    handles = s.handles,
+                    handles = handles,
                     name = s.displayName,
                     mine = !s.incoming,
                     video = s.videoCall,
@@ -486,7 +550,7 @@ object CallManager {
                 height = size.height,
                 frameRate = CameraCapture.FRAME_RATE,
                 // What the session last asked for, or a conservative start until it says.
-                initialBitrate = encoderBitrate(cameraTarget ?: 600_000),
+                initialBitrate = cameraBitrate(sessionTarget ?: 600_000),
                 rotation = { camera.rotationDegrees() },
             ) { frame ->
                 CameraDump.write(appContext, frame)
@@ -519,8 +583,9 @@ object CallManager {
                 width = size.width,
                 height = size.height,
                 frameRate = ScreenCapture.FRAME_RATE,
-                initialBitrate = 2_000_000,
+                initialBitrate = screenBitrate(sessionTarget ?: 600_000),
                 rotation = { 0 },
+                screenContent = true,
             ) { frame -> transport.sendVideo(VideoSource.SCREEN, frame) }
             screenEncoder = encoder
             if (!screen.start(resultCode, data, encoder.inputSurface, size)) {
@@ -528,6 +593,7 @@ object CallManager {
                 screenEncoder = null
                 return false
             }
+            applyBitrates()
             return true
         }
 
@@ -535,6 +601,7 @@ object CallManager {
             screen.stop()
             screenEncoder?.release()
             screenEncoder = null
+            applyBitrates()
         }
 
         @Synchronized
@@ -619,6 +686,21 @@ object CallManager {
             // one dropped here (it lands before the IDS join) never comes back, and the camera is
             // shown sideways and cropped for the rest of the call.
             _state.value?.participants?.map { it.id }?.filter { it !in present }?.forEach(audio::removeParticipant)
+            // A call that rings in carries only whoever rang; the rest of a group show up as they
+            // join. Fold them into the call's people, so it is filed and named as the group it is.
+            val before = _state.value?.handles.orEmpty()
+            val known = before.map(Handles::key).toSet()
+            val joined = participants.map { it.handle }.filter { Handles.key(it) !in known }.distinctBy(Handles::key)
+            if (joined.isNotEmpty()) {
+                val all = before + joined
+                _state.update { it?.copy(handles = all) }
+                scope.launch {
+                    val identity = runCatching { identityFor(all) }.getOrNull() ?: return@launch
+                    _state.update {
+                        it?.copy(displayName = identity.name, photoUri = identity.photoUri, avatarColor = identity.color, members = identity.members)
+                    }
+                }
+            }
             _state.update { s ->
                 s?.copy(
                     participants = participants,
@@ -723,20 +805,38 @@ object CallManager {
             }
         }
 
-        @Volatile private var cameraTarget: Int? = null
+        @Volatile private var sessionTarget: Int? = null
 
+        /** The session has one rate for the whole uplink, whichever source it is reported for. */
         override fun onTargetBitrate(source: VideoSource, bitsPerSecond: Int) {
-            when (source) {
-                VideoSource.CAMERA -> {
-                    cameraTarget = bitsPerSecond
-                    cameraEncoder?.setBitrate(encoderBitrate(bitsPerSecond))
-                }
-                VideoSource.SCREEN -> screenEncoder?.setBitrate(encoderBitrate(bitsPerSecond))
-            }
+            sessionTarget = bitsPerSecond
+            applyBitrates()
         }
+
+        private fun applyBitrates() {
+            val target = sessionTarget ?: return
+            cameraEncoder?.setBitrate(cameraBitrate(target))
+            screenEncoder?.setBitrate(screenBitrate(target))
+        }
+
+        /**
+         * The shared screen is what the other side is looking at, so it gets most of the budget. The
+         * limits are for a session target that strays: the rungs run from 10kbps, which is no picture
+         * at all, to 9.9Mbps, which a phone's uplink can't carry and a face doesn't need.
+         */
+        private fun cameraBitrate(target: Int) =
+            encoderBitrate(if (screenEncoder != null) target / 4 else target)
+                .coerceIn(CAMERA_MIN_BITRATE, CAMERA_MAX_BITRATE)
 
         /** The session's target covers everything on the wire; leave room for audio and packet overhead. */
         private fun encoderBitrate(target: Int) = (target * 0.85).toInt()
+
+        /**
+         * Follows the session, within what a screen needs: below the floor text turns to mush and a
+         * key frame alone would overrun it, above the cap the extra bits buy nothing visible.
+         */
+        private fun screenBitrate(target: Int) =
+            encoderBitrate(target).coerceIn(SCREEN_MIN_BITRATE, SCREEN_MAX_BITRATE)
 
         override fun onEnded(reason: String?) = finish(reason)
 

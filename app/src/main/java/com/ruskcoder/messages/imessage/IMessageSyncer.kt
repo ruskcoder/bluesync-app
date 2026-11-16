@@ -5,6 +5,10 @@ import com.ruskcoder.messages.data.db.MessageEntity
 import com.ruskcoder.messages.data.db.toJson
 import androidx.core.net.toUri
 import com.ruskcoder.messages.data.model.Attachment
+import com.ruskcoder.messages.data.model.decodeFindMyPayload
+import com.ruskcoder.messages.data.model.findMyShare
+import com.ruskcoder.messages.data.model.isFindMyBundle
+import com.ruskcoder.messages.data.model.preview
 import com.ruskcoder.messages.data.model.StickerPlacement
 import com.ruskcoder.messages.data.model.genmojiLabel
 import com.ruskcoder.messages.data.model.Polls
@@ -39,6 +43,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -162,6 +167,15 @@ class IMessageSyncer(
                     .distinctUntilChanged()
                     .drop(1)
                     .collect { subscribeFocusStatus() }
+            }
+
+            // Opening a conversation re-reads the other person's Focus, as an iPhone does. A
+            // status already delivered is never pushed again, so one that went missing would
+            // otherwise stay missing until they next change their Focus.
+            launch {
+                activeChatId
+                    .filterNotNull()
+                    .collect { chatId -> refreshFocusStatus(chatId) }
             }
 
             // The stream ends whenever the push socket goes — a network change, Apple dropping the
@@ -427,10 +441,24 @@ class IMessageSyncer(
             .onFailure { Log.i(TAG, "focus status is not available on this account", it) }
     }
 
+    /** See the collector in [start] that calls this when a conversation comes on screen. */
+    private suspend fun refreshFocusStatus(chatId: String) {
+        val handles = runCatching { chats.focusStatusHandles(chatId) }
+            .getOrDefault(emptyList())
+            .filterNot { Handles.key(it) in localKeys }
+        if (handles.isEmpty()) return
+        runCatching { service.session().refreshFocusStatus(handles) }
+            .onFailure { Log.i(TAG, "could not re-read focus status for $chatId", it) }
+    }
+
     private suspend fun apply(event: IncomingEvent) {
         // Cheap once it has succeeded, and every branch below derives a conversation id.
         ensureLocalHandles()
         when (event) {
+            is IncomingEvent.SignInRequest -> notifications.notifySignIn(
+                event.txnId, event.title, event.body, event.latitude, event.longitude, event.code,
+            )
+            is IncomingEvent.SignInCancelled -> notifications.cancelSignIn(event.txnId)
             is IncomingEvent.Text -> receiveText(event)
             is IncomingEvent.Tapback -> receiveTapback(event)
             is IncomingEvent.Sticker -> receiveSticker(event)
@@ -452,7 +480,7 @@ class IMessageSyncer(
             is IncomingEvent.GroupParticipantsChanged -> receiveParticipants(event)
             is IncomingEvent.GroupPhotoChanged -> receiveGroupPhoto(event)
             is IncomingEvent.ChatBackgroundChanged -> receiveBackground(event)
-            is IncomingEvent.Failed -> chats.receiveSendFailure(event.guid, event.message)
+            is IncomingEvent.Failed -> chats.receiveDeviceFailure(event.guid, event.message)
             is IncomingEvent.AppMessage -> receiveAppMessage(event)
             // Not a message and attached to none: it says only that somebody's phone will or will
             // not make a sound the next time we say something.
@@ -555,7 +583,7 @@ class IMessageSyncer(
                         // keeps its name, which is the one case where the name *is* the thing.
                         body = when {
                             voice -> ""
-                            attachment.genmoji != null -> genmojiLabel(attachment.genmoji)
+                            !attachment.genmoji.isNullOrBlank() -> genmojiLabel(attachment.genmoji)
                             attachment.mediaKind == MediaKind.IMAGE -> "Photo"
                             attachment.mediaKind == MediaKind.VIDEO -> "Video"
                             else -> attachment.name
@@ -658,7 +686,7 @@ class IMessageSyncer(
         event.attachments.forEachIndexed { index, attachment ->
             val rowId = if (index == 0) event.guid else "${event.guid}#${attachment.part}#$index"
             downloadScope.launch {
-                val fetched = downloads.fetch(rowId, attachment, caption = null)
+                val fetched = downloads.fetch(rowId, attachment, caption = null, autoSave = !mine)
                 if (fetched == null) {
                     Log.w(TAG, "no bytes yet for ${attachment.name} on $rowId; leaving it to be resumed")
                     return@launch
@@ -681,7 +709,9 @@ class IMessageSyncer(
             ?: first?.let { info ->
                 when {
                     info.isVoiceMessage -> VOICE_MESSAGE
-                    info.genmoji != null -> genmojiLabel(info.genmoji)
+                    // Only a described glyph: an undescribed one is a guess from a bare PNG, and a
+                    // plain photo can look the same before it has downloaded.
+                    !info.genmoji.isNullOrBlank() -> genmojiLabel(info.genmoji)
                     info.mediaKind == MediaKind.IMAGE -> "Photo"
                     info.mediaKind == MediaKind.VIDEO -> "Video"
                     else -> info.name
@@ -897,6 +927,69 @@ class IMessageSyncer(
         )
     }
 
+    /** Someone sharing or asking for their location. See [Attachment.LocationShare]. */
+    private suspend fun receiveLocationShare(
+        event: IncomingEvent.AppMessage,
+        chatId: String,
+        mine: Boolean,
+        quoted: MessageEntity?,
+    ) {
+        // Field names only: the values are where this person is.
+        Log.d(TAG, "find my balloon fields: ${decodeFindMyPayload(event.url)?.keys}")
+        val share = findMyShare(event.url, event.bundleId, event.sender.takeUnless { mine })
+        val identity = identityFor(event.chat)
+        val entity = MessageEntity(
+            id = event.guid,
+            chatId = chatId,
+            kind = "attachment",
+            body = event.ldText,
+            detail = null,
+            missed = null,
+            mine = mine,
+            senderId = if (!mine && Handles.isGroup(event.chat, localKeys)) event.sender else null,
+            status = if (mine) DeliveryStatus.SENT.name else null,
+            replyToId = quoted?.id ?: event.replyToGuid,
+            replyToName = quoted?.let { quotedName(it) },
+            replyToText = quoted?.let { quotedText(it) },
+            audioUri = null,
+            audioDuration = null,
+            audioWaveform = null,
+            payload = appJson.encodeToString(Attachment.serializer(), share),
+            reactions = null,
+            edited = false,
+            createdAt = event.timestamp.toLong(),
+            handle = event.sender,
+            part = 0,
+            replyToPart = event.replyToPart,
+            service = SERVICE_IMESSAGE,
+            effect = null,
+            subject = null,
+            errorText = null,
+            wireGuid = event.guid,
+            verificationFailed = event.verificationFailed,
+        )
+
+        val inserted = chats.receiveMessages(
+            identity = identity,
+            entities = listOf(entity),
+            chatFields = fieldsFor(event.chat),
+            unread = !mine,
+        )
+        if (!inserted) return
+
+        if (!mine && chatId != activeChatId.value && chats.announces(chatId)) {
+            val sender = memberFor(event.sender)
+            notifications.notify(
+                chatId = chatId,
+                chatName = identity.name,
+                senderName = sender.name,
+                text = share.preview(),
+                senderPhotoUri = sender.photoUri,
+                chatPhotoUri = identity.photoUri,
+            )
+        }
+    }
+
     private suspend fun receiveAppMessage(event: IncomingEvent.AppMessage) {
         val chatId = Handles.chatId(event.chat, localKeys)
         val mine = isMine(event.sender, event.chat)
@@ -924,6 +1017,12 @@ class IMessageSyncer(
             decodePollUrl(event.url)?.item != null
         ) {
             receivePoll(event, chatId, mine, quoted)
+            return
+        }
+
+        // Nor is a shared location, whose balloon reached the game path for want of this check.
+        if (isFindMyBundle(event.bundleId)) {
+            receiveLocationShare(event, chatId, mine, quoted)
             return
         }
 
@@ -1191,17 +1290,21 @@ class IMessageSyncer(
         }
         if (!chats.exists(chatId) || chats.isBlocked(chatId)) return
 
-        val uri = when (val token = event.token) {
-            null -> null
-            else -> downloads.fetchChatBackground(token).getOrElse { return }
+        val version = event.version.toLong()
+        // Older than the background already held: nothing shows this one.
+        if (!chats.noteSharedWallpaper(chatId, event.token, version)) return
+
+        // A download that fails leaves the token noted above, so the wallpaper row offers to fetch
+        // it again rather than showing the app's own as if the conversation had none.
+        val uri = event.token?.let { token -> downloads.fetchChatBackground(token).getOrNull() }
+        if (event.token == null || uri != null) {
+            val change = chats.setSharedWallpaper(chatId, uri, version)
+            if (change == null) {
+                downloads.deleteChatMedia(uri)
+                return
+            }
+            downloads.deleteChatMedia(change.previous)
         }
-        val change = chats.setSharedWallpaper(chatId, uri, event.version.toLong())
-        if (change == null) {
-            // Older than the background already held: nothing shows this one.
-            downloads.deleteChatMedia(uri)
-            return
-        }
-        downloads.deleteChatMedia(change.previous)
         val actor = actorName(event.sender)
         chats.recordSystemMessage(
             chatId = chatId,
@@ -1210,6 +1313,29 @@ class IMessageSyncer(
             mine = Handles.key(event.sender) in localKeys,
             at = event.timestamp.toLong(),
         )
+    }
+
+    /** What came of [fetchSharedBackground], for the wallpaper row to say. */
+    enum class BackgroundFetch { DOWNLOADED, NOTHING_ANNOUNCED, NO_PICTURE, FAILED }
+
+    /**
+     * Downloads the conversation's shared background again from the token Apple last sent.
+     *
+     * There is no call that asks Apple for a conversation's current background: one only arrives
+     * when somebody changes it. So this can recover a background whose download failed, but not
+     * one set before this device joined — that answers [BackgroundFetch.NOTHING_ANNOUNCED].
+     */
+    suspend fun fetchSharedBackground(chatId: String): BackgroundFetch {
+        val (token, version) = chats.sharedWallpaperToken(chatId) ?: return BackgroundFetch.NOTHING_ANNOUNCED
+        val result = downloads.fetchChatBackground(token)
+        val uri = result.getOrElse { return BackgroundFetch.FAILED } ?: return BackgroundFetch.NO_PICTURE
+        val change = chats.setSharedWallpaper(chatId, uri, version)
+        if (change == null) {
+            downloads.deleteChatMedia(uri)
+            return BackgroundFetch.FAILED
+        }
+        if (change.previous != uri) downloads.deleteChatMedia(change.previous)
+        return BackgroundFetch.DOWNLOADED
     }
 
     private suspend fun receiveParticipants(event: IncomingEvent.GroupParticipantsChanged) {

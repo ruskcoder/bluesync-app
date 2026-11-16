@@ -1,12 +1,13 @@
 package com.ruskcoder.messages.ui.components
 
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.PhoneMissed
+import androidx.compose.material.icons.outlined.PhoneMissed
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.ruskcoder.messages.data.model.Chat
 import com.ruskcoder.messages.data.model.LastMessage
@@ -25,9 +26,9 @@ fun previewIcon(last: LastMessage?, preview: String): ImageVector? = when (last?
     "audio" -> Icons.Filled.Mic
     // A call's preview is its title, which is worded to say how it went and what kind it was.
     "call" -> when {
-        preview.startsWith("Missed", ignoreCase = true) -> Icons.Filled.PhoneMissed
-        preview.contains("Video", ignoreCase = true) -> Icons.Filled.Videocam
-        else -> Icons.Filled.Call
+        preview.startsWith("Missed", ignoreCase = true) -> Icons.Outlined.PhoneMissed
+        preview.contains("Video", ignoreCase = true) -> Icons.Outlined.Videocam
+        else -> Icons.Outlined.Call
     }
     "attachment" -> when {
         // The body a media message stores is its own label, which is the only thing that

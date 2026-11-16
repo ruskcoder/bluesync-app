@@ -97,7 +97,8 @@ private val AppleCaptionRise = 6.dp
 fun Modifier.appleCaptionLine(tailReserve: AppleTailReserve, progress: SlotProgress): Modifier = layout { measurable, constraints ->
     val placeable = measurable.measure(constraints)
     val f = progress.value().coerceIn(0f, 1f)
-    val rise = AppleCaptionRise.toPx() * f
+    // From the straight edge on a flush photo too, whose box runs on down to the tail's tip.
+    val rise = (AppleCaptionRise + tailReserve.insideBox()).toPx() * f
     val tail = tailReserve.height().toPx()
     // tail·(1−f) + max(tail, full − rise)·f, written with the slot's current height (full·f).
     val height = tail * (1f - f) + maxOf(tail * f, placeable.height - rise)
@@ -166,7 +167,8 @@ private fun statusLabel(status: DeliveryStatus, quietly: Boolean): String {
 fun FailedReceipt(modifier: Modifier = Modifier) {
     Text(
         "Not Delivered",
-        color = MaterialTheme.colorScheme.error,
+        color = onWallpaper(MaterialTheme.colorScheme.error),
+        style = wallpaperTextStyle(),
         fontSize = AppleCaptionSize,
         fontWeight = FontWeight.Bold,
         modifier = modifier,
@@ -437,7 +439,8 @@ fun AppleReceipt(
     }
     Text(
         label,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        color = onWallpaper(MaterialTheme.colorScheme.onSurfaceVariant),
+        style = wallpaperTextStyle(),
         fontSize = AppleCaptionSize,
         modifier = modifier,
     )
@@ -475,7 +478,8 @@ fun TappedStatusLine(
         // ever the bare time, the same as it is for an incoming message.
         else -> Text(
             time,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = onWallpaper(MaterialTheme.colorScheme.onSurfaceVariant),
+            style = wallpaperTextStyle(),
             fontSize = if (bubbleType == BubbleStyle.APPLE) AppleCaptionSize else 11.sp,
             fontWeight = FontWeight.Bold,
             modifier = modifier,
@@ -615,7 +619,9 @@ fun MessageMetaLabels(
     // and the conversation's colour is the one that identifies it. At full strength, unlike the
     // footnote this used to be — standing on its own rather than buried in a grey caption, a
     // knocked-back blue read as a disabled link.
-    val accent = useAppleBubbleColors(mine = true).background
+    // White over a photo, like every other word beside the bubbles — see [LocalPhotoWallpaper].
+    val accent = onWallpaper(useAppleBubbleColors(mine = true).background)
+    val shadowed = wallpaperTextStyle()
     // Sat on the same line the receipt would be, by the same numbers — the two take turns in one
     // slot, and a label that sits a few dip off where the caption sits reads as the line moving.
     val rise = when (bubbleType) {
@@ -630,6 +636,7 @@ fun MessageMetaLabels(
             Text(
                 "Edited",
                 color = accent,
+                style = shadowed,
                 fontSize = MetaLabelSize,
                 modifier = if (onShowEdits == null) {
                     Modifier
@@ -647,6 +654,7 @@ fun MessageMetaLabels(
             Text(
                 if (replyCount == 1) "1 Reply" else "$replyCount Replies",
                 color = accent,
+                style = shadowed,
                 fontSize = MetaLabelSize,
                 modifier = if (onOpenThread == null) {
                     Modifier
@@ -686,7 +694,7 @@ private val MetaIconSize = 12.dp
  */
 @Composable
 fun MessageReplayLabel(bubbleType: BubbleStyle, mine: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    val accent = useAppleBubbleColors(mine = true).background
+    val accent = onWallpaper(useAppleBubbleColors(mine = true).background)
     val rise = when (bubbleType) {
         BubbleStyle.GOOGLE -> GoogleReceiptRise
         else -> 0.dp
@@ -706,6 +714,6 @@ fun MessageReplayLabel(bubbleType: BubbleStyle, mine: Boolean, onClick: () -> Un
         // nobody has to read, and at ten point the word alone would be a smudge.
         Icon(Icons.Rounded.Replay, contentDescription = null, tint = accent, modifier = Modifier.size(MetaIconSize))
         Spacer(modifier = Modifier.width(3.dp))
-        Text("Replay", color = accent, fontSize = MetaLabelSize)
+        Text("Replay", color = accent, fontSize = MetaLabelSize, style = wallpaperTextStyle())
     }
 }

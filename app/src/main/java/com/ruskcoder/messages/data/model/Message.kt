@@ -274,6 +274,21 @@ fun Message.savableAttachments(): List<Pair<String, String?>> {
 }
 
 /**
+ * An unsent message as the message it used to be, for whatever acts on what it said or carried:
+ * copying it, saving it, forwarding it. Everything else, and a tombstone that kept nothing, is
+ * returned as it is.
+ */
+fun Message.unsentOriginal(): Message {
+    if (this !is Message.Deleted) return this
+    val kept = attachment
+    return when {
+        kept != null -> Message.AttachmentMessage(id = id, mine = mine, time = time, createdAt = createdAt, attachment = kept)
+        text.isNotBlank() -> Message.Text(id = id, text = text, mine = mine, time = time, createdAt = createdAt)
+        else -> this
+    }
+}
+
+/**
  * Whether this message is still yours to rewrite.
  *
  * Messages with no stored time — the settings screen's sample bubbles — are dated to the epoch and

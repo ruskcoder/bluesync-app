@@ -15,6 +15,7 @@ import android.graphics.PorterDuffXfermode
 import android.graphics.PorterDuff
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.location.Geocoder
 import android.net.Uri
 import android.os.Build
 import androidx.core.app.NotificationCompat
@@ -34,6 +35,8 @@ import com.ruskcoder.messages.R
 import com.ruskcoder.messages.data.model.AVATAR_INK
 import com.ruskcoder.messages.data.model.colorFor
 import com.ruskcoder.messages.data.model.initialsFor
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * Posts a notification per conversation as messages arrive.
@@ -508,6 +511,50 @@ class MessageNotifications(private val context: Context) {
             PackageManager.PERMISSION_GRANTED
     }
 
+    /**
+     * Someone is signing in to this Apple Account elsewhere. Ported from OpenBubbles'
+     * `notifySignInRequest`, which fills Apple's `%loc%` in the same way.
+     */
+    suspend fun notifySignIn(txnId: String, title: String, body: String, latitude: Float, longitude: Float, code: String?) {
+        if (!canPost()) return
+        val place = withContext(Dispatchers.IO) { placeName(latitude, longitude) }
+        val detail = body.replace("Apple ID", "Apple Account").replace("%loc%", place ?: "an unknown location")
+        val text = if (code != null) {
+            "Your code is $code. $detail"
+        } else {
+            "$detail This device can't make a code, so use your iPhone or Mac to allow it."
+        }
+        val manager = context.getSystemService(NotificationManager::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            manager.createNotificationChannel(
+                NotificationChannel(SIGN_IN_CHANNEL_ID, "Apple Account sign-ins", NotificationManager.IMPORTANCE_HIGH),
+            )
+        }
+        manager.notify(
+            txnId,
+            SIGN_IN_NOTIFICATION_ID,
+            NotificationCompat.Builder(context, SIGN_IN_CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_notification)
+                .setContentTitle(title.replace("Apple ID", "Apple Account"))
+                .setContentText(text)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                .setCategory(NotificationCompat.CATEGORY_STATUS)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setAutoCancel(true)
+                .build(),
+        )
+    }
+
+    fun cancelSignIn(txnId: String) {
+        context.getSystemService(NotificationManager::class.java).cancel(txnId, SIGN_IN_NOTIFICATION_ID)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun placeName(latitude: Float, longitude: Float): String? = runCatching {
+        val address = Geocoder(context).getFromLocation(latitude.toDouble(), longitude.toDouble(), 1)?.firstOrNull()
+        listOfNotNull(address?.locality, address?.adminArea ?: address?.countryName).joinToString(", ").ifBlank { null }
+    }.getOrNull()
+
     private fun ensureChannel() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = context.getSystemService(NotificationManager::class.java)
@@ -527,6 +574,8 @@ class MessageNotifications(private val context: Context) {
         const val EXTRA_FOCUS_COMPOSER = "com.ruskcoder.messages.FOCUS_COMPOSER"
 
         private const val CHANNEL_ID = "imessage_messages"
+        private const val SIGN_IN_CHANNEL_ID = "apple_sign_ins"
+        private const val SIGN_IN_NOTIFICATION_ID = 2626
         private const val MAX_LINES = 6
 
         /** What a conversation's shortcut id starts with, ahead of its chat id — read back by direct share. */

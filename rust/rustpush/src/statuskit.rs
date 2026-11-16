@@ -723,6 +723,47 @@ impl<T: AnisetteProvider + Send + Sync + 'static> StatusKitClient<T> {
         self.request_channels(topics).await
     }
 
+    /// Ask Apple to hand over the newest status on these people's channels again, even one we have
+    /// already seen.
+    ///
+    /// A subscription only delivers what is newer than the last message we recorded on a channel,
+    /// so a status that was missed or lost (a push dropped while the socket was going down) stays
+    /// missed until it changes again. Dropping the channel and joining it afresh from the start
+    /// makes Apple replay the current one. Only channels we are already subscribed to are touched:
+    /// this re-reads an interest, it does not add one.
+    ///
+    /// Returns how many channels were refreshed; 0 means none of these people has shared a key
+    /// with this device, or we are not watching them.
+    pub async fn refresh_handles(&self, handles: &[String]) -> Result<usize, PushError> {
+        let published = self.published_channels.read().await;
+        let mut state = self.state.write().await;
+        let ids = state.keys.iter()
+            .filter(|(_, d)| handles.contains(&d.from))
+            .map(|(c, _)| APSChannelIdentifier {
+                topic: "com.apple.icloud.presence.mode.status".to_string(),
+                id: base64_decode(c),
+            })
+            .filter(|id| published.contains(id))
+            .collect::<Vec<_>>();
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        for id in &ids {
+            if let Some(recent) = state.recent_channels.iter_mut().find(|c| &c.identifier == id) {
+                recent.last_msg_ns = 1;
+            }
+        }
+        (self.update_state)(&state);
+        drop(state);
+        drop(published);
+
+        let leave = ids.iter().map(|id| APSChannel { identifier: id.clone(), last_msg_ns: 0, subscribe: false }).collect::<Vec<_>>();
+        let join = ids.iter().map(|id| APSChannel { identifier: id.clone(), last_msg_ns: 1, subscribe: true }).collect::<Vec<_>>();
+        self.conn.subscribe_channels(&leave, false).await?;
+        self.conn.subscribe_channels(&join, false).await?;
+        Ok(ids.len())
+    }
+
     pub async fn request_channels(self: &Arc<Self>, topics: Vec<APSChannelIdentifier>) -> ChannelInterestToken {
         self.topics.send((topics.clone(), true)).await.expect("Channel closed!!d");
         ChannelInterestToken { topics, topics_channel: self.topics.clone() }

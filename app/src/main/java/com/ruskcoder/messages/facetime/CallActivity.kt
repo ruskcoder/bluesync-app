@@ -31,7 +31,6 @@ import com.ruskcoder.messages.MainActivity
 import com.ruskcoder.messages.MessagesApp
 import com.ruskcoder.messages.data.db.AppDatabase
 import com.ruskcoder.messages.data.db.toChatRecord
-import com.ruskcoder.messages.imessage.Handles
 import com.ruskcoder.messages.imessage.MessageNotifications
 import com.ruskcoder.messages.ui.theme.LocalSettings
 import com.ruskcoder.messages.ui.theme.MessagesTheme
@@ -202,14 +201,8 @@ class CallActivity : ComponentActivity() {
     private fun openConversation(handles: List<String>) {
         lifecycleScope.launch {
             val chatId = withContext(Dispatchers.IO) {
-                val wanted = handles.map(Handles::key).toSet()
                 val chats = AppDatabase.get(this@CallActivity).chatDao().loadAll().map { it.toChatRecord() }
-                val match = if (wanted.size == 1) {
-                    chats.firstOrNull { !it.group && Handles.key(it.id) in wanted }
-                } else {
-                    chats.firstOrNull { it.group && it.members.map { m -> Handles.key(m.id) }.toSet() == wanted }
-                }
-                match?.id
+                com.ruskcoder.messages.data.repository.conversationForCall(handles, chats)?.id
             }
             if (chatId == null) {
                 Toast.makeText(this@CallActivity, "No conversation with them yet", Toast.LENGTH_SHORT).show()

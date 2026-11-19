@@ -130,7 +130,12 @@ data class WireMessage(
     val effect: String?,
     val attachment: WireAttachment?,
     val poll: WirePoll?,
+    /** A FaceTime call's card: what the thread's call bubble draws. */
+    val call: WireCall? = null,
 )
+
+@Serializable
+data class WireCall(val title: String, val detail: String, val missed: Boolean, val video: Boolean)
 
 @Serializable
 data class WireContact(val id: String, val name: String, val address: String, val color: String, val initials: String)
@@ -233,6 +238,7 @@ internal fun Message.toWire(
                 total = state.total,
             )
         },
+        call = (this as? Message.Call)?.let { WireCall(it.title, it.detail, it.missed, it.video) },
     )
 }
 

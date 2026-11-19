@@ -130,6 +130,16 @@ internal class WebRpc(
 
         "thread.get" -> threadSnapshot(p.str("chatId"), p.limit())
 
+        // What the page checks its own copy against on load: per conversation, how many messages
+        // there are and when the newest was written. Cheap enough to ask for every chat at once.
+        "sync.state" -> JsonArray(chats.syncState().map { row ->
+            buildJsonObject {
+                put("chatId", row.chatId)
+                put("total", row.total)
+                put("newest", row.newest)
+            }
+        })
+
         "thread.watch" -> {
             watch(p.optStr("chatId"), p.limit())
             JsonNull

@@ -1793,6 +1793,9 @@ class ChatRepository(
         }
     }
 
+    /** Message count and newest timestamp per conversation — see [MessageDao.syncState]. */
+    suspend fun syncState() = messageDao.syncState()
+
     /**
      * Messages across every conversation matching [query], newest first.
      *

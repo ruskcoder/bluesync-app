@@ -8,6 +8,13 @@ import kotlinx.coroutines.flow.Flow
 
 data class LastMessageRow(val kind: String, val body: String)
 
+/** How many messages a conversation holds and when the newest of them was written — see [MessageDao.syncState]. */
+data class ChatSyncRow(
+    @androidx.room.ColumnInfo(name = "chat_id") val chatId: String,
+    val total: Int,
+    val newest: Long,
+)
+
 data class MessageSearchRow(
     val id: String,
     @androidx.room.ColumnInfo(name = "chat_id") val chatId: String,
@@ -429,6 +436,15 @@ interface MessageDao {
         """,
     )
     suspend fun hasRecentSystemMessage(chatId: String, text: String, since: Long): Boolean
+
+    /**
+     * Every conversation's message count and newest timestamp, in one pass over the index.
+     *
+     * What a browser compares against the copy it already holds when its page loads: a chat whose
+     * two numbers have not moved has nothing new in it, so only the ones that have are re-read.
+     */
+    @Query("SELECT chat_id, COUNT(*) AS total, MAX(created_at) AS newest FROM messages GROUP BY chat_id")
+    suspend fun syncState(): List<ChatSyncRow>
 
     @Query("SELECT kind, body FROM messages WHERE chat_id = :chatId ORDER BY created_at DESC, rowid DESC LIMIT 1")
     suspend fun lastMessage(chatId: String): LastMessageRow?

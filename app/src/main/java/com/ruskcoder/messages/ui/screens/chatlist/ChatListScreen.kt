@@ -138,7 +138,11 @@ fun ChatListScreen(
     /** Whether the list is showing Archived rather than the conversations in use. */
     var showingArchived by rememberSaveable { mutableStateOf(false) }
     val archived = remember(chats) { chats.filter { it.archived } }
-    val visibleChats = remember(chats, showingArchived) { chats.filter { it.archived == showingArchived } }
+    // Pinned conversations leave the list for the grid of faces above it; Archived keeps them as rows.
+    val pinnedChats = remember(chats) { chats.filter { it.pinned && !it.archived } }
+    val visibleChats = remember(chats, showingArchived) {
+        chats.filter { it.archived == showingArchived && (showingArchived || !it.pinned) }
+    }
     // Unarchiving the last one leaves nothing to look at, so the page puts itself away.
     LaunchedEffect(archived.isEmpty()) { if (archived.isEmpty()) showingArchived = false }
     BackHandler(enabled = showingArchived) { showingArchived = false }
@@ -267,6 +271,19 @@ fun ChatListScreen(
                                 onDismiss = {
                                     settingsRepository.update { it.copy(batteryBannerDismissed = true) }
                                 },
+                                modifier = Modifier.animateItem(),
+                            )
+                        }
+                    }
+                    // There even with nothing pinned (at no height), so the first pin grows into it
+                    // and the last unpin shrinks out of it rather than the whole grid popping.
+                    if (!showingArchived) {
+                        item(key = "pinned") {
+                            PinnedGrid(
+                                pinned = pinnedChats,
+                                containerColor = pageBackground,
+                                onOpen = { onOpenChat(it.id) },
+                                onLongClick = { previewId = it.id },
                                 modifier = Modifier.animateItem(),
                             )
                         }

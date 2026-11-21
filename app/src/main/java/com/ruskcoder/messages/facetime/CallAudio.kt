@@ -34,6 +34,12 @@ class CallAudio(
 
     @Volatile private var capturing = false
     @Volatile var muted = false
+
+    /**
+     * Sees every run of PCM the call carries — what the microphone sends (silence while muted) and
+     * everything decoded for the speaker — keyed by its source, at its rate. Set while recording.
+     */
+    @Volatile var recordTap: ((source: Any, pcm: ShortArray, count: Int, rate: Int) -> Unit)? = null
     private var captureThread: Thread? = null
     private val effects = ArrayList<android.media.audiofx.AudioEffect>()
 
@@ -116,6 +122,7 @@ class CallAudio(
                     // Muted still sends: silence keeps the far end's jitter buffer and our RTP clock
                     // running, which is what an iPhone does too.
                     val input = if (muted || live == null) silence else pcm
+                    recordTap?.let { tap -> runCatching { tap(MIC_SOURCE, input, frame, payload.sampleRate) } }
                     for (packet in encoder.encode(input)) {
                         send(payload, packet, sent)
                         sent += encoder.frameSamples.takeIf { it > 0 } ?: frame
@@ -200,6 +207,7 @@ class CallAudio(
         try {
             val pcm = playback.decoder.decode(packet) ?: return
             playback.track.write(pcm, 0, pcm.size, AudioTrack.WRITE_NON_BLOCKING)
+            recordTap?.let { tap -> runCatching { tap(key, pcm, pcm.size, payload.sampleRate) } }
         } catch (e: Exception) {
             Log.w(TAG, "Playing audio from $participant failed; starting its stream over", e)
             playbacks.remove(key)?.let(::releasePlayback)
@@ -303,6 +311,8 @@ class CallAudio(
 
     private companion object {
         const val TAG = "CallAudio"
+        /** The recording's key for your own microphone. */
+        const val MIC_SOURCE = "mic"
         /** How often an unavailable microphone is tried again. */
         const val REOPEN_INTERVAL_MS = 1_000L
         /** Empty reads in a row before a recording is taken to have died and is reopened. */

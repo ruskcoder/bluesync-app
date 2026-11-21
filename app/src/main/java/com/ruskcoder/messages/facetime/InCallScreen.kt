@@ -47,17 +47,20 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -97,6 +100,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
@@ -108,8 +112,10 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp as lerpColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -321,6 +327,13 @@ private fun <T> fadeEase(): FiniteAnimationSpec<T> = tween(FadeMillis, easing = 
 
 /** How far ahead a throw is projected when choosing the corner it lands in. */
 private const val ThrowProjectionSeconds = 0.18f
+/** The smallest a floating picture can be made, as a share of its usual size. */
+private const val MinFloatScale = 0.65f
+/** The most of the screen's height, between its edges, a floating picture can be made to take. */
+private const val MaxFloatShare = 0.75f
+/** The resize corner: what a finger can grab, and how far in from the picture's edge it is drawn. */
+private val ResizeTouch = 44.dp
+private val ResizeInset = 5.dp
 /** The fastest a picture is let go at, so a wild flick lands rather than ricochets. */
 private const val MaxThrow = 6_000f
 
@@ -604,6 +617,8 @@ private class FloatSlot(initial: Corner) {
     val velocity = VelocityTracker()
     val position = Animatable(Offset.Zero, Offset.VectorConverter)
     var placed = false
+    /** How much bigger or smaller than its usual size it was dragged to be, by its inner corner. */
+    var scale by mutableFloatStateOf(1f)
 
     val shown: Offset get() = held ?: position.value
 }
@@ -621,7 +636,7 @@ private fun rubberBand(value: Float, min: Float, max: Float, range: Float) = whe
 }
 
 /** One cell of the people grid: a participant, with their camera when it is on. */
-private class GridCell(val key: Any, val handle: String?, val video: RemoteVideo?)
+private class GridCell(val key: Any, val handle: String?, val video: RemoteVideo?, val muted: Boolean = false)
 
 /**
  * Everyone on the call, in the order the call lists them: their camera, or their face while it is
@@ -630,9 +645,11 @@ private class GridCell(val key: Any, val handle: String?, val video: RemoteVideo
 private fun gridCells(participants: List<CallParticipant>, streams: List<RemoteVideo>): List<GridCell> {
     val listed = participants.map { it.id }.toSet()
     val cameras = streams.filter { it.key.source == VideoSource.CAMERA }
-    return participants.map { p -> GridCell(p.id, p.handle, cameras.firstOrNull { it.key.participant == p.id }) } +
+    return participants.map { p -> GridCell(p.id, p.handle, cameras.firstOrNull { it.key.participant == p.id }, p.muted) } +
         streams.filter { it.key.participant !in listed || it.key.source != VideoSource.CAMERA }.map { video ->
-            GridCell(video.key, participants.firstOrNull { it.id == video.key.participant }?.handle, video)
+            val owner = participants.firstOrNull { it.id == video.key.participant }
+            // A shared screen is not their microphone: only a camera cell wears the mute.
+            GridCell(video.key, owner?.handle, video, video.key.source == VideoSource.CAMERA && owner?.muted == true)
         }
 }
 
@@ -739,16 +756,46 @@ private fun VideoCallScreen(state: CallUiState, cameraAllowed: Boolean, controls
             endEdge = safe.getRight(this, direction) + margin
         }
 
+        val slots = remember {
+            mapOf(
+                Tile.People to FloatSlot(Corner.BottomEnd),
+                Tile.Self to FloatSlot(Corner.BottomEnd),
+                // Opposite your camera, which is where it goes when both float.
+                Tile.Screen to FloatSlot(Corner.TopStart),
+            )
+        }
+
+        // The controls run up the bottom of the end edge, so a picture resting in that corner moves
+        // inward to sit beside them while they show, and slides back when they go.
+        val controlsRoom = with(density) { (SideButton + ControlsEdge * 2).toPx() }
+        val besideControls = if (controlsShown) controlsRoom else 0f
+
         /** A floating shared screen keeps its own shape; everything else is a portrait card. */
-        fun floatSize(tile: Tile): Size {
+        fun baseFloatSize(tile: Tile): Size {
             val shared = screen?.takeIf { tile == Tile.Screen && it.width > 0 && it.height > 0 } ?: return Size(floatW, floatH)
             val aspect = shared.width.toFloat() / shared.height
             return if (aspect >= 1f) Size(screenLong, screenLong / aspect) else Size(screenLong * aspect, screenLong)
         }
 
-        // The controls run up the bottom of the end edge, so a picture resting in that corner moves
-        // inward to sit beside them while they show, and slides back when they go.
-        val besideControls = if (controlsShown) with(density) { (SideButton + ControlsEdge * 2).toPx() } else 0f
+        /**
+         * How far a picture can be scaled: down to [MinFloatScale], up to what fits across the
+         * screen beside the controls and [MaxFloatShare] of its height. Measured as if the controls
+         * were showing, so a picture made big does not shrink each time they come back.
+         */
+        fun scaleRange(tile: Tile): ClosedFloatingPointRange<Float> {
+            val base = baseFloatSize(tile)
+            val top = with(density) { safe.getTop(this) + TopControlsRoom.toPx() }
+            val bottom = with(density) { safe.getBottom(this) + BottomControlsRoom.toPx() }
+            val across = (width - startEdge - endEdge - controlsRoom) / base.width
+            val tall = (height - top - bottom) * MaxFloatShare / base.height
+            return MinFloatScale..maxOf(MinFloatScale, minOf(across, tall))
+        }
+
+        fun floatSize(tile: Tile): Size {
+            val base = baseFloatSize(tile)
+            val scale = slots.getValue(tile).scale.coerceIn(scaleRange(tile))
+            return Size(base.width * scale, base.height * scale)
+        }
 
         fun cornerOffset(corner: Corner, size: Size): Offset {
             val left = if (corner.start == (direction == LayoutDirection.Ltr)) {
@@ -764,15 +811,6 @@ private fun VideoCallScreen(state: CallUiState, cameraAllowed: Boolean, controls
             val left = at.x + size.width / 2 < width / 2
             val start = left == (direction == LayoutDirection.Ltr)
             return Corner.entries.first { it.top == top && it.start == start }
-        }
-
-        val slots = remember {
-            mapOf(
-                Tile.People to FloatSlot(Corner.BottomEnd),
-                Tile.Self to FloatSlot(Corner.BottomEnd),
-                // Opposite your camera, which is where it goes when both float.
-                Tile.Screen to FloatSlot(Corner.TopStart),
-            )
         }
 
         // One picture to a corner. Your camera keeps its own; whoever wanted the same one is sent to
@@ -894,6 +932,96 @@ private fun VideoCallScreen(state: CallUiState, cameraAllowed: Boolean, controls
                 .then(if (floating) Modifier.floating(tile) else Modifier)
         }
 
+        /** The corner of a floating picture that faces into the screen, where it is resized from. */
+        fun innerCorner(tile: Tile): Corner = (cornerOf[tile] ?: slots.getValue(tile).corner).opposite
+
+        /**
+         * A drag of [drag] px on [tile]'s inner corner: the picture grows as the corner is pulled
+         * into the screen and shrinks as it is pushed back, staying pinned to its own corner. Each
+         * axis counts as a share of the picture's size, averaged, so the corner keeps up with the
+         * finger whichever way it goes.
+         */
+        val resize by rememberUpdatedState { tile: Tile, drag: Offset ->
+            val slot = slots.getValue(tile)
+            val inner = innerCorner(tile)
+            val right = inner.start != (direction == LayoutDirection.Ltr)
+            val size = floatSize(tile)
+            val grow = (if (right) drag.x else -drag.x) / size.width + (if (inner.top) -drag.y else drag.y) / size.height
+            slot.scale = (slot.scale.coerceIn(scaleRange(tile)) * (1f + grow / 2f)).coerceIn(scaleRange(tile))
+            slot.held = cornerOffset(cornerOf[tile] ?: slot.corner, floatSize(tile))
+        }
+
+        /** Let go of a resize: rest where it was left, then follow its corner as usual. */
+        val endResize by rememberUpdatedState { tile: Tile ->
+            val slot = slots.getValue(tile)
+            val at = slot.held
+            val target = cornerOffset(cornerOf[tile] ?: slot.corner, floatSize(tile))
+            scope.launch {
+                if (at != null) slot.position.snapTo(at)
+                slot.held = null
+                slot.position.animateTo(target, settle(Offset.VisibilityThreshold))
+            }
+        }
+
+        /**
+         * The grip on a floating picture's inner corner: a short arc following its rounded edge.
+         * Dragging it scales the picture; tapping it still brings the picture to the screen.
+         */
+        @Composable
+        fun BoxScope.ResizeHandle(tile: Tile) {
+            if (tile !in floats || ringingIn || ended) return
+            val inner = innerCorner(tile)
+            val right = inner.start != (direction == LayoutDirection.Ltr)
+            val bottom = !inner.top
+            Box(
+                Modifier
+                    .align(
+                        when {
+                            bottom && right -> AbsoluteAlignment.BottomRight
+                            bottom -> AbsoluteAlignment.BottomLeft
+                            right -> AbsoluteAlignment.TopRight
+                            else -> AbsoluteAlignment.TopLeft
+                        },
+                    )
+                    .size(ResizeTouch)
+                    .semantics { contentDescription = "Resize" }
+                    .pointerInput(tile, inner) {
+                        detectDragGestures(
+                            onDragStart = {
+                                val slot = slots.getValue(tile)
+                                slot.held = slot.shown
+                                scope.launch { slot.position.stop() }
+                                if (buzz) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                            },
+                            onDragEnd = { endResize(tile) },
+                            onDragCancel = { endResize(tile) },
+                        ) { change, drag ->
+                            change.consume()
+                            resize(tile, drag)
+                        }
+                    }
+                    .drawBehind {
+                        val inset = ResizeInset.toPx()
+                        val r = (FloatRadius - ResizeInset).toPx()
+                        val arc = Size(r * 2, r * 2)
+                        val topLeft = Offset(
+                            if (right) size.width - inset - arc.width else inset,
+                            if (bottom) size.height - inset - arc.height else inset,
+                        )
+                        // Angles from three o'clock, clockwise: the quarter that hugs this corner.
+                        val start = when {
+                            bottom && right -> 0f
+                            bottom -> 90f
+                            right -> 270f
+                            else -> 180f
+                        }
+                        // A dark line under the white keeps it visible over a bright picture.
+                        drawArc(Color.Black.copy(alpha = 0.3f), start, 90f, false, topLeft, arc, style = Stroke(5.dp.toPx(), cap = StrokeCap.Round))
+                        drawArc(Color.White.copy(alpha = 0.9f), start, 90f, false, topLeft, arc, style = Stroke(3.dp.toPx(), cap = StrokeCap.Round))
+                    },
+            )
+        }
+
         GlassStage(
             modifier = Modifier.clickable(
                 interactionSource = remember { MutableInteractionSource() },
@@ -910,7 +1038,16 @@ private fun VideoCallScreen(state: CallUiState, cameraAllowed: Boolean, controls
                 key(Tile.People) {
                     if (Tile.People in present) {
                         Box(Modifier.tile(Tile.People)) {
-                            RemoteGrid(people, portrait = height >= width, floats = big != Tile.People, faces = faces)
+                            // A mute badge sits top right; it moves aside when the grip is there.
+                            val gripTopRight = innerCorner(Tile.People).let { it.top && it.start != (direction == LayoutDirection.Ltr) }
+                            RemoteGrid(
+                                people,
+                                portrait = height >= width,
+                                floats = big != Tile.People,
+                                faces = faces,
+                                badgeLeft = Tile.People in floats && gripTopRight,
+                            )
+                            ResizeHandle(Tile.People)
                         }
                     }
                 }
@@ -920,6 +1057,7 @@ private fun VideoCallScreen(state: CallUiState, cameraAllowed: Boolean, controls
                             // Shown whole: a shared screen cropped to fill loses its edges, which is
                             // usually where the thing being shown is.
                             RemoteVideoView(screen, crop = false, modifier = Modifier.fillMaxSize())
+                            ResizeHandle(Tile.Screen)
                         }
                     }
                 }
@@ -929,9 +1067,11 @@ private fun VideoCallScreen(state: CallUiState, cameraAllowed: Boolean, controls
                             LocalPreview(front = state.frontCamera, rounded = false, modifier = Modifier.fillMaxSize())
                             val selfFloating = Tile.Self in floats
                             if (!pip && !ringingIn && (selfFloating || (big == Tile.Self && controlsShown))) {
+                                // Floating, it sits bottom end, unless that is where the resize grip is.
+                                val floatingAt = if (innerCorner(Tile.Self) == Corner.BottomEnd) Alignment.BottomStart else Alignment.BottomEnd
                                 Box(
                                     Modifier
-                                        .align(if (selfFloating) Alignment.BottomEnd else Alignment.BottomStart)
+                                        .align(if (selfFloating) floatingAt else Alignment.BottomStart)
                                         .then(if (selfFloating) Modifier.padding(6.dp) else Modifier.safeDrawingPadding().padding(16.dp)),
                                 ) {
                                     CallButton(
@@ -944,6 +1084,7 @@ private fun VideoCallScreen(state: CallUiState, cameraAllowed: Boolean, controls
                                     )
                                 }
                             }
+                            ResizeHandle(Tile.Self)
                         }
                     }
                 }
@@ -1012,6 +1153,17 @@ private fun VideoCallScreen(state: CallUiState, cameraAllowed: Boolean, controls
                     }
                     CallButton(micIcon(state.muted), if (state.muted) "Unmute" else "Mute", micStyle(state.muted), SideButton, SideIcon) {
                         controls.onMute(!state.muted)
+                    }
+                    // Nobody's picture is up, so this is an audio call for now: the earpiece is
+                    // allowed again, and the loudspeaker gets its switch back.
+                    AnimatedVisibility(
+                        visible = connected && !state.cameraOn && state.remoteVideo.isEmpty(),
+                        enter = fadeIn(fadeEase()),
+                        exit = fadeOut(fadeEase()),
+                    ) {
+                        CallButton(Icons.AutoMirrored.Rounded.VolumeUp, if (state.speaker) "Speaker off" else "Speaker on", toggleStyle(state.speaker), SideButton, SideIcon) {
+                            controls.onSpeaker(!state.speaker)
+                        }
                     }
                     CallButton(Icons.Rounded.MoreHoriz, "More", CallButtonStyle.Glass, SideButton, SideIcon) { optionsOpen = true }
                     CallButton(Icons.Outlined.CallEnd, "End", CallButtonStyle.End, SideButton, SideIcon, controls.onHangUp)
@@ -1090,7 +1242,14 @@ private fun Modifier.gridCell(rect: Animatable<Rect, AnimationVector4D>, gap: Fl
  * TextureViews) while it shrinks into the floating corner.
  */
 @Composable
-private fun RemoteGrid(cells: List<GridCell>, portrait: Boolean, floats: Boolean, faces: (String?) -> CallIdentity) {
+private fun RemoteGrid(
+    cells: List<GridCell>,
+    portrait: Boolean,
+    floats: Boolean,
+    faces: (String?) -> CallIdentity,
+    /** Put mute badges top left instead: the floating grid's resize grip is top right. */
+    badgeLeft: Boolean = false,
+) {
     val rects = gridRects(cells.size, portrait)
     val gap = with(LocalDensity.current) { GridGap.toPx() }
     fun crop(video: RemoteVideo) = floats || cells.size > 1 || video.key.source == VideoSource.CAMERA
@@ -1104,9 +1263,24 @@ private fun RemoteGrid(cells: List<GridCell>, portrait: Boolean, floats: Boolean
                     val face = faces(cell.handle)
                     val video = cell.video
                     if (video != null) {
-                        RemoteVideoView(video, crop = crop(video), modifier = Modifier.fillMaxSize()) { FaceTile(face) }
+                        RemoteVideoView(video, crop = crop(video), modifier = Modifier.fillMaxSize()) { FaceTile(face, cell.muted) }
+                        if (cell.muted) {
+                            // Over the picture's top right, clear of the caller pill top left and the
+                            // controls bottom right; a cell at the screen's edge keeps off the bars.
+                            val edges = if (floats) null else listOfNotNull(
+                                WindowInsetsSides.Top.takeIf { target.top < 0.001f },
+                                WindowInsetsSides.Right.takeIf { target.right > 0.999f },
+                            ).reduceOrNull { a, b -> a + b }
+                            MutedBadge(
+                                small = floats,
+                                modifier = Modifier
+                                    .align(if (badgeLeft && target.right > 0.999f && target.top < 0.001f) AbsoluteAlignment.TopLeft else AbsoluteAlignment.TopRight)
+                                    .then(edges?.let { Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(it)) } ?: Modifier)
+                                    .padding(if (floats) 6.dp else 12.dp),
+                            )
+                        }
                     } else {
-                        FaceTile(face)
+                        FaceTile(face, cell.muted)
                     }
                 }
             }
@@ -1114,9 +1288,13 @@ private fun RemoteGrid(cells: List<GridCell>, portrait: Boolean, floats: Boolean
     }
 }
 
-/** Someone on the call with no picture to show: their face, scaled to the cell, and their name when there is room. */
+/**
+ * Someone on the call with no picture to show: their face, scaled to the cell, and their name when
+ * there is room, with a muted microphone beside it while they are [muted] (under the face alone in
+ * a cell too small for the name).
+ */
 @Composable
-private fun FaceTile(face: CallIdentity) {
+private fun FaceTile(face: CallIdentity, muted: Boolean = false) {
     BoxWithConstraints(Modifier.fillMaxSize().background(CallBackground), contentAlignment = Alignment.Center) {
         val size = (minOf(maxWidth, maxHeight) * 0.38f).coerceIn(28.dp, 112.dp)
         val named = maxHeight >= 200.dp
@@ -1129,17 +1307,43 @@ private fun FaceTile(face: CallIdentity) {
             )
             if (named) {
                 Spacer(Modifier.height(12.dp))
-                Text(
-                    face.name,
-                    color = Color.White,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 16.dp),
-                )
+                Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        face.name,
+                        color = Color.White,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (muted) {
+                        Spacer(Modifier.width(6.dp))
+                        MutedGlyph(18.dp)
+                    }
+                }
+            } else if (muted) {
+                Spacer(Modifier.height(6.dp))
+                MutedGlyph(14.dp)
             }
         }
+    }
+}
+
+/** A muted microphone beside someone's name. */
+@Composable
+private fun MutedGlyph(size: Dp) {
+    Icon(Icons.Rounded.MicOff, contentDescription = "Muted", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(size))
+}
+
+/** A muted microphone over someone's picture: white on a red disc. */
+@Composable
+private fun MutedBadge(small: Boolean, modifier: Modifier = Modifier) {
+    Box(
+        modifier.size(if (small) 22.dp else 30.dp).background(OffRed, CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(Icons.Rounded.MicOff, contentDescription = "Muted", tint = Color.White, modifier = Modifier.size(if (small) 14.dp else 18.dp))
     }
 }
 
@@ -1185,15 +1389,23 @@ private fun AudioCallScreen(state: CallUiState, controls: CallControls) {
             ) {
                 CallerAvatar(state, 88.dp, pulsing = ringing(state.phase))
                 Spacer(Modifier.height(16.dp))
-                Text(
-                    state.displayName,
-                    color = Color.White,
-                    fontSize = 32.sp,
-                    textAlign = TextAlign.Center,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 32.dp),
-                )
+                // The name is the one person's on a one-to-one call, so it wears their mute.
+                val remoteMuted = state.phase == CallPhase.CONNECTED && state.participants.singleOrNull()?.muted == true
+                Row(Modifier.padding(horizontal = 32.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        state.displayName,
+                        color = Color.White,
+                        fontSize = 32.sp,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (remoteMuted) {
+                        Spacer(Modifier.width(10.dp))
+                        MutedGlyph(26.dp)
+                    }
+                }
                 Spacer(Modifier.height(4.dp))
                 Text(statusLine(state), color = Color.White.copy(alpha = 0.7f), fontSize = 17.sp, style = Tabular)
                 Spacer(Modifier.weight(1f))

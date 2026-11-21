@@ -15,7 +15,6 @@ mod facetime;
 mod findmy;
 mod hardware;
 mod messaging;
-mod phone;
 mod session;
 
 pub use backup::*;

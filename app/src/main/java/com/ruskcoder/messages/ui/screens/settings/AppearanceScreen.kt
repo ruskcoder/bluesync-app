@@ -10,10 +10,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.outlined.Call
-import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -33,14 +31,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ruskcoder.messages.data.datastore.SettingsRepository
 import com.ruskcoder.messages.data.model.BubbleStyle
 import com.ruskcoder.messages.data.model.GalleryMode
-import com.ruskcoder.messages.data.model.MemberView
 import com.ruskcoder.messages.data.model.MultiMediaStyle
 import com.ruskcoder.messages.data.model.ReplyMode
 import com.ruskcoder.messages.data.model.PageTransition
 import com.ruskcoder.messages.data.model.ThemeMode
 import com.ruskcoder.messages.ui.components.WALLPAPER_TINTS
 import com.ruskcoder.messages.ui.components.settings.AppearancePreview
-import com.ruskcoder.messages.ui.components.settings.MemberLayoutPreview
 import com.ruskcoder.messages.ui.components.settings.ReplyStylePreview
 import com.ruskcoder.messages.ui.components.settings.SettingsGroup
 import com.ruskcoder.messages.ui.components.settings.SettingsPage
@@ -169,22 +165,10 @@ fun AppearanceScreen(settingsRepository: SettingsRepository, onBack: () -> Unit)
         SettingsGroup(title = "Calls") {
             SettingsToggle(
                 title = "Call bubbles",
-                description = "Show FaceTime calls in the conversation",
                 icon = Icons.Outlined.Call,
                 checked = settings.callBubbles,
                 onCheckedChange = { value -> settingsRepository.update { it.copy(callBubbles = value) } },
             )
-        }
-
-        SettingsGroup(title = "Member layout") {
-            SettingsSegmented(
-                options = listOf(MemberView.GRID, MemberView.LIST),
-                selected = settings.memberView,
-                label = { if (it == MemberView.GRID) "Grid" else "List" },
-                icon = { if (it == MemberView.GRID) Icons.Outlined.GridView else Icons.AutoMirrored.Filled.FormatListBulleted },
-                onSelect = { value -> settingsRepository.update { it.copy(memberView = value) } },
-            )
-            MemberLayoutPreview(view = settings.memberView, modifier = Modifier.padding(bottom = 4.dp))
         }
 
         SettingsGroup(title = "Wallpaper") {

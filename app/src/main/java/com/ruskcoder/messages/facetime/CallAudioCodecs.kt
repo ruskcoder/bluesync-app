@@ -30,16 +30,18 @@ interface CallAudioDecoder {
 /**
  * Codec instances by payload.
  *
- * EVS has no platform codec on Android, so until a native one is bundled (the 3GPP reference
- * implementation, TS 26.442) it reports none, and a call negotiated onto EVS has no audio on this
- * side. AAC-ELD is in every Android build through the platform's AAC codec.
+ * EVS has no platform codec on Android. It comes from the 3GPP reference decoder (TS 26.443) in
+ * [EvsNative], when the build has it (`scripts/fetch-evs.sh`); without it a call negotiated onto
+ * EVS has no audio on this side. AAC-ELD is in every Android build through the platform's AAC codec.
  */
 object CallAudioCodecs {
-    /** Set by a native EVS build when one is linked in; null means EVS is unavailable. */
-    @Volatile var evs: EvsFactory? = null
+    /** The native EVS codec when one is linked in; null means EVS is unavailable. */
+    @Volatile var evs: EvsFactory? = EvsNative.factory
 
     interface EvsFactory {
-        fun encoder(sampleRate: Int): CallAudioEncoder
+        /** Whether [encoder] gives one: sending EVS is only chosen when it does. */
+        val canEncode: Boolean
+        fun encoder(sampleRate: Int): CallAudioEncoder?
         fun decoder(sampleRate: Int): CallAudioDecoder
     }
 
@@ -50,7 +52,8 @@ object CallAudioCodecs {
     }
 
     fun decoder(payload: AudioPayload): CallAudioDecoder? = when (payload) {
-        AudioPayload.EVS -> evs?.decoder(payload.sampleRate)
+        AudioPayload.EVS -> runCatching { evs?.decoder(payload.sampleRate) }
+            .onFailure { Log.e(TAG, "EVS decoder unavailable", it) }.getOrNull()
         AudioPayload.AAC_ELD, AudioPayload.AAC_ELD_48 -> runCatching { AacEldDecoder(payload) }
             .onFailure { Log.e(TAG, "AAC-ELD decoder unavailable", it) }.getOrNull()
     }

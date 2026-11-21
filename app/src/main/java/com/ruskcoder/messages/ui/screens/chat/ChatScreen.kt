@@ -29,6 +29,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.runtime.collectAsState
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
@@ -330,6 +334,9 @@ private data class MessageAnchor(
 )
 
 /** The reaction bar's own height — one 44dp slot plus its 6dp padding either side. */
+/** FaceTime's green, for the Join button a live group call shows. */
+private val FaceTimeGreen = Color(0xFF34C759)
+
 private val ReactionBarHeight = 56.dp
 
 /** How far off the bubble's edge either bar parks — near enough to read as attached to it. */
@@ -956,10 +963,26 @@ fun ChatScreen(
         }
         faceTimePermissions.launch(wanted.toTypedArray())
     }
-    val memberActions = remember(context) {
+    // A group call going on without us turns the FaceTime button into "Join". Nothing announces a
+    // call starting or ending among the others, so it is checked every few seconds while open, and
+    // again whenever our own call changes (leaving one makes it joinable again).
+    var groupCallLive by remember(chatId) { mutableStateOf(false) }
+    val ownCall by com.ruskcoder.messages.facetime.CallManager.state.collectAsState()
+    val ownCallPhase = ownCall?.phase
+    LaunchedEffect(chatId, identity.group, identity.members, ownCallPhase) {
+        if (!identity.group) { groupCallLive = false; return@LaunchedEffect }
+        val handles = identity.members.orEmpty().map { com.ruskcoder.messages.imessage.Handles.normalize(it.id) }
+        while (true) {
+            groupCallLive = com.ruskcoder.messages.facetime.CallManager.ongoingIn(handles)
+            delay(5_000)
+        }
+    }
+    val memberFaceTime = com.ruskcoder.messages.ui.components.rememberMemberFaceTime()
+    val memberActions = remember(context, memberFaceTime) {
         com.ruskcoder.messages.ui.components.MemberActions(
             onMessage = { member -> latestOpenChat(member.id) },
             onCall = { member -> dial(member.phone?.takeIf { it.isNotBlank() } ?: member.id, member.name) },
+            onFaceTime = memberFaceTime,
             onDetails = { member -> latestOpenContact(member.id) },
         )
     }
@@ -2774,7 +2797,17 @@ fun ChatScreen(
                             },
                             actions = {
                                 // FaceTime, video or audio. A group needs its members known to ring them.
-                                if (!identity.group || !identity.members.isNullOrEmpty()) {
+                                if (groupCallLive) {
+                                    // Joins with the microphone only; the camera can be turned on from the call.
+                                    TextButton(
+                                        onClick = { faceTime(false) },
+                                        colors = ButtonDefaults.textButtonColors(contentColor = FaceTimeGreen),
+                                    ) {
+                                        Icon(Icons.Outlined.Videocam, contentDescription = null, modifier = Modifier.size(22.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Join", fontWeight = FontWeight.SemiBold)
+                                    }
+                                } else if (!identity.group || !identity.members.isNullOrEmpty()) {
                                     Box {
                                         IconButton(onClick = { faceTimeMenuOpen = true }) {
                                             Icon(Icons.Outlined.Videocam, contentDescription = "FaceTime", tint = headerIconTint)

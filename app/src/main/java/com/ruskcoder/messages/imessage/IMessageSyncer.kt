@@ -143,9 +143,9 @@ class IMessageSyncer(
 
             resumePendingDownloads()
 
-            // A handle registered mid-session — the phone number, switched on in Settings — is
-            // ours from then on. Added to rather than replaced: after the number is switched off,
-            // the conversations that came in on it are still ours to recognise.
+            // A handle registered mid-session is ours from then on. Added to rather than replaced:
+            // after a handle goes away, the conversations that came in on it are still ours to
+            // recognise.
             launch {
                 service.state.collect { state ->
                     if (state is IMessageService.State.Connected && state.handles.isNotEmpty()) {

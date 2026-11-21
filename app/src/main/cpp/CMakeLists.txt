@@ -49,6 +49,29 @@ add_library(whisper_jni SHARED whisper_jni.cpp)
 find_library(log-lib log)
 target_link_libraries(whisper_jni PRIVATE whisper ${log-lib} android)
 
+# The EVS decoder for FaceTime audio: the 3GPP reference decoder (TS 26.443) and the bridge in
+# evs/evs_jni.c, as libevs_jni.so. Built only when scripts/fetch-evs.sh has put the sources in
+# evs/3gpp, which is never committed (3GPP's copyright, and patent-encumbered); without them there
+# is no EVS, and the app says so when an iPhone sends it.
+set(EVS_SRC ${CMAKE_CURRENT_SOURCE_DIR}/evs/3gpp)
+if (EXISTS ${EVS_SRC}/lib_dec/evs_dec.c)
+    file(GLOB EVS_SOURCES CONFIGURE_DEPENDS ${EVS_SRC}/lib_com/*.c ${EVS_SRC}/lib_dec/*.c)
+    # decoder.c is the reference decoder's command line program.
+    list(FILTER EVS_SOURCES EXCLUDE REGEX ".*/lib_dec/decoder\\.c$")
+    add_library(evs_jni SHARED evs/evs_jni.c ${EVS_SOURCES})
+    # lib_enc for its headers only: the shared prot.h includes the encoder's state structures.
+    target_include_directories(evs_jni PRIVATE ${EVS_SRC}/lib_com ${EVS_SRC}/lib_dec ${EVS_SRC}/lib_enc)
+    # NDEBUG: the reference code asserts on malformed input, and an assert is a crash of the app.
+    target_compile_definitions(evs_jni PRIVATE NDEBUG)
+    # -w: the reference code is not ours to clean up, and its warnings would bury the rest.
+    target_compile_options(evs_jni PRIVATE -O2 -w -ffunction-sections -fdata-sections -fvisibility=hidden)
+    target_link_options(evs_jni PRIVATE -Wl,--gc-sections)
+    target_link_libraries(evs_jni PRIVATE m ${log-lib})
+    message(STATUS "EVS decoder: building from ${EVS_SRC}")
+else ()
+    message(STATUS "EVS decoder: no sources in ${EVS_SRC} (scripts/fetch-evs.sh); building without EVS")
+endif ()
+
 # Release builds only: a debug build of ggml is slow enough to make a voice note feel broken, but
 # forcing -O3 into a debug build would make the native half unsteppable.
 if (NOT CMAKE_BUILD_TYPE STREQUAL "Debug")

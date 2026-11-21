@@ -45,9 +45,12 @@ struct CachedKeys {
 
 impl CachedKeys {
     fn get_stale_time(&self) -> Duration {
+        // A clock stepped backwards (network time correcting the phone) puts `at_ms` in the future.
+        // That used to panic here, on every key lookup until the clock caught up again, so calls
+        // and sends failed; such keys count as just fetched instead (upstream rustpush #29).
         SystemTime::now()
             .duration_since(UNIX_EPOCH + Duration::from_millis(self.at_ms))
-            .expect("Time went backwards")
+            .unwrap_or(Duration::ZERO)
     }
 
     fn is_valid(&self) -> bool {
@@ -454,13 +457,21 @@ impl IdentityResource {
     }
 
     pub async fn get_possible_handles(&self) -> Result<HashSet<String>, PushError> {
-        let users_locked = self.users.read().await;
-        let state = self.aps.state.read().await;
+        // The handle data is fetched first and the user and APS locks let go before the key cache is
+        // taken. Taking `cache` while still holding `users` was the reverse of the order everything
+        // else uses (cache -> users -> APS state), and could deadlock IDS against a re-registration,
+        // after which lookups, sends and calls all hung (upstream rustpush #35).
+        let mut fetched = Vec::new();
+        {
+            let users_locked = self.users.read().await;
+            let state = self.aps.state.read().await;
+            for user in &*users_locked {
+                fetched.push(user.get_handle_data(&*state).await?);
+            }
+        }
         let mut possible_handles = HashSet::new();
-        for user in &*users_locked {
-            let data = user.get_handle_data(&*state).await?;
-
-            let mut cache_lock = self.cache.lock().await;
+        let mut cache_lock = self.cache.lock().await;
+        for data in fetched {
             for handle in data {
                 for (alias, attributes) in handle.aliases {
                     for (service, _) in attributes.allowed_services {

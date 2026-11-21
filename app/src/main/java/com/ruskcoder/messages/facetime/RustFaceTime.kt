@@ -16,6 +16,8 @@ import uniffi.imessage_core.FaceTimeListener
 class RustFaceTimeBackend(private val facetime: FaceTime) : FaceTimeBackend {
     override suspend fun placeCall(handles: List<String>, video: Boolean): CallTransport =
         RustCallTransport(facetime.placeCall(handles, video))
+
+    override suspend fun hasOngoing(handles: List<String>): Boolean = facetime.hasOngoing(handles)
 }
 
 /** Hands calls that ring this device to [CallManager], named the way the chat list names them. */
@@ -55,8 +57,9 @@ class RustCallTransport(private val call: FaceTimeCall) : CallTransport {
 
     override suspend fun currentHandles(): List<String> = call.currentHandles()
 
+    // EVS only with an encoder for it: the bundled EVS is decode-only, and iPhones play AAC-ELD.
     override val sendAudioPayload: AudioPayload =
-        if (CallAudioCodecs.evs != null) AudioPayload.EVS else AudioPayload.AAC_ELD
+        if (CallAudioCodecs.evs?.canEncode == true) AudioPayload.EVS else AudioPayload.AAC_ELD
 
     init {
         call.setAudioPayload(sendAudioPayload.rtpType.toUByte())
@@ -179,6 +182,10 @@ class RustCallTransport(private val call: FaceTimeCall) : CallTransport {
 
         override fun onRemoteVideoState(participant: ULong, camera: Boolean, screen: Boolean) {
             sink.onRemoteVideoState(participant.toLong(), camera, screen)
+        }
+
+        override fun onRemoteAudioState(participant: ULong, muted: Boolean) {
+            sink.onRemoteAudioState(participant.toLong(), muted)
         }
 
         private var screenAudioFrames = 0L

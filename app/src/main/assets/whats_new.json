@@ -1,15 +1,35 @@
 [
   {
     "version": "1.0",
-    "date": "2026-11-20",
+    "date": "2026-11-21",
     "changes": {
       "FaceTime": [
         "EVS audio, for clearer calls with iPhones",
-        "Record calls",
-        "Fixes for one-way audio and video in group calls"
+        "Record calls to a BlueSync Calls album, with an option to delete old ones",
+        "Join a group call that's already going on",
+        "Calls switch to the speaker when video comes on and back when it goes off",
+        "Resize the floating video by dragging its corner",
+        "Fixes for one-way audio and video, and for group calls",
+        "Missed and declined calls stay in your call history"
       ],
       "Chats": [
         "Pinned conversations sit in a grid of faces above the list",
+        "Tap anyone in a group to message, call or FaceTime them"
+      ],
+      "Sign-in": [
+        "When Apple turns down a sign-in, the error says why"
+      ],
+      "Settings": [
+        "Exported logs no longer include your Mac's serial number",
+        "Phone number registration is gone, since Apple doesn't accept it from this app"
+      ]
+    }
+  },
+  {
+    "version": "1.0",
+    "date": "2026-11-20",
+    "changes": {
+      "Chats": [
         "New chats can start with an address that isn't a contact",
         "Search finds partial words and jumps to each match"
       ],

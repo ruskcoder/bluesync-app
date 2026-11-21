@@ -22,21 +22,6 @@
         tools:ignore="BatteryLife" />
 
     <uses-permission android:name="android.permission.READ_CONTACTS" />
-    <!--
-        Registering the phone number with iMessage: Apple verifies it by texting back a signature in
-        reply to a text we send its gateway. Asked for only when the setting is switched on.
-    -->
-    <uses-permission android:name="android.permission.SEND_SMS" />
-    <uses-permission android:name="android.permission.RECEIVE_SMS" />
-    <!-- Optional: finds the reply in the inbox if the broadcast never reached us. -->
-    <uses-permission android:name="android.permission.READ_SMS" />
-    <!--
-        Verifying the number through the SIM instead of SMS, for carriers that drop Apple's text.
-        An app-op nothing grants on its own: the user enables it once over adb.
-    -->
-    <uses-permission
-        android:name="android.permission.USE_ICC_AUTH_WITH_DEVICE_IDENTIFIER"
-        tools:ignore="ProtectedPermissions" />
     <uses-feature android:name="android.hardware.telephony" android:required="false" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.CAMERA" />
@@ -254,25 +239,6 @@
             android:name=".imessage.NotificationActions"
             android:exported="false" />
 
-        <!--
-            Apple's reply to a phone-number verification. Exported because the telephony stack is
-            the sender, and guarded by BROADCAST_SMS so only it can be. Some carriers deliver the
-            reply as a data SMS, hence the second filter.
-        -->
-        <receiver
-            android:name=".imessage.RegResponseReceiver"
-            android:exported="true"
-            android:permission="android.permission.BROADCAST_SMS">
-            <intent-filter>
-                <action android:name="android.provider.Telephony.SMS_RECEIVED" />
-            </intent-filter>
-            <intent-filter>
-                <action android:name="android.intent.action.DATA_SMS_RECEIVED" />
-                <data android:scheme="sms" />
-                <data android:host="*" />
-                <data android:port="*" />
-            </intent-filter>
-        </receiver>
 
         <!--
             Nothing arrives while the process is dead, so the push socket has to be re-opened after

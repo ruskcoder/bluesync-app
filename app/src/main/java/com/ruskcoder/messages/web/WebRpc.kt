@@ -13,7 +13,6 @@ import com.ruskcoder.messages.data.model.DoubleTapAction
 import com.ruskcoder.messages.data.model.GalleryMode
 import com.ruskcoder.messages.data.model.MAX_TEXT_SCALE
 import com.ruskcoder.messages.data.model.MIN_TEXT_SCALE
-import com.ruskcoder.messages.data.model.MemberView
 import com.ruskcoder.messages.data.model.MultiMediaStyle
 import com.ruskcoder.messages.data.model.PageTransition
 import com.ruskcoder.messages.data.model.ReplyMode
@@ -483,7 +482,6 @@ internal class WebRpc(
             put("textScale", s.textScale())
             put("appTheme", s.appTheme.storageKey)
             put("appThemeHue", s.appThemeHue)
-            put("memberView", s.memberView.name)
             put("replyMode", s.replyMode.name)
             put("doubleTapAction", s.doubleTapAction.name)
             put("longPressMenu", s.longPressMenu)
@@ -545,7 +543,6 @@ internal class WebRpc(
         flag("callBubbles") { s, v -> s.copy(callBubbles = v) }
         choice("bubbleStyle", BubbleStyle.entries) { s, v -> s.copy(bubbleType = v) }
         choice("wallpaperTint", WallpaperTint.entries) { s, v -> s.copy(wallpaperTint = v) }
-        choice("memberView", MemberView.entries) { s, v -> s.copy(memberView = v) }
         choice("replyMode", ReplyMode.entries) { s, v -> s.copy(replyMode = v) }
         // `NONE` is no longer offered — see AppearanceScreen — so it is not accepted from here either.
         choice("pageTransition", PageTransition.entries.filter { it != PageTransition.NONE }) { s, v -> s.copy(pageTransition = v) }

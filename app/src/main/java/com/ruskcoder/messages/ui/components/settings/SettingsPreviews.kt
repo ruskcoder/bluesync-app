@@ -16,21 +16,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ruskcoder.messages.data.model.DeliveryStatus
-import com.ruskcoder.messages.data.model.GroupMember
 import com.ruskcoder.messages.data.model.Message
-import com.ruskcoder.messages.data.model.MemberView
 import com.ruskcoder.messages.data.model.ReplyMode
 import com.ruskcoder.messages.data.model.ReplyPreview
 import com.ruskcoder.messages.data.model.Settings
-import com.ruskcoder.messages.data.model.colorFor
-import com.ruskcoder.messages.data.model.initialsFor
 import com.ruskcoder.messages.data.model.sendBar
 import com.ruskcoder.messages.ui.components.ChatComposer
 import com.ruskcoder.messages.ui.components.ChatWallpaper
-import com.ruskcoder.messages.ui.components.MemberAvatar
 import com.ruskcoder.messages.ui.components.MessageBubble
 
 private fun sample(id: String, mine: Boolean, text: String) = Message.Text(
@@ -83,49 +77,6 @@ fun ReplyStylePreview(settings: Settings, modifier: Modifier = Modifier) {
                 replyPreview = if (focus) null else ReplyPreview(id = ORIGINAL.id, name = "Alex", text = ORIGINAL.text, mine = false),
                 modifier = Modifier.padding(bottom = 8.dp),
             )
-        }
-    }
-}
-
-private val SAMPLE_MEMBERS = listOf("Alex Rivera" to "+1 555 0101", "Sam Chen" to "+1 555 0102", "Jo Park" to "+1 555 0103")
-    .map { (name, phone) -> GroupMember(id = name, name = name, initials = initialsFor(name), color = colorFor(name), phone = phone) }
-
-/** A group's member list, in miniature, in the layout that is selected. */
-@Composable
-fun MemberLayoutPreview(view: MemberView, modifier: Modifier = Modifier) {
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
-            .padding(12.dp),
-    ) {
-        if (view == MemberView.GRID) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                SAMPLE_MEMBERS.forEach { member ->
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        MemberAvatar(member = member, size = 44.dp)
-                        Text(member.name.substringBefore(' '), style = MaterialTheme.typography.labelSmall, maxLines = 1)
-                    }
-                }
-            }
-        } else {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SAMPLE_MEMBERS.forEach { member ->
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        MemberAvatar(member = member, size = 32.dp)
-                        Column {
-                            Text(member.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(
-                                member.phone.orEmpty(),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }
-            }
         }
     }
 }

@@ -30,9 +30,6 @@ fun BubbleStyle.sendBar(): SendBarStyle =
  */
 enum class WallpaperTint { SLATE, INK }
 
-/** How a group's details screen lists its members. */
-enum class MemberView { GRID, LIST }
-
 /**
  * What replying looks like.
  * - QUOTE — Quick quote: the message you're replying to sits in a card on the send bar.
@@ -210,6 +207,13 @@ data class Settings(
      * only — the calls are still kept, and still listed on the Calls screen.
      */
     val callBubbles: Boolean = true,
+    /**
+     * Every FaceTime call is recorded as it looks on this screen, sound included, and saved to the
+     * "BlueSync Calls" album when it ends. Off by default: the other side is not told.
+     */
+    val recordCalls: Boolean = false,
+    /** Recordings older than this many days are deleted from the album; 0 keeps them. */
+    val callRecordingRetentionDays: Int = 0,
     val wallpaperTint: WallpaperTint = WallpaperTint.SLATE,
     /**
      * The app's own colour: the accent everywhere, and the scheme of every conversation that has
@@ -217,7 +221,6 @@ data class Settings(
      */
     val appTheme: ChatThemeKey = ChatThemeKey.DEFAULT,
     val appThemeHue: Float = ChatThemeKey.DEFAULT_HUE,
-    val memberView: MemberView = MemberView.GRID,
     val replyMode: ReplyMode = ReplyMode.QUOTE,
     val doubleTapAction: DoubleTapAction = DoubleTapAction.REACTIONS,
     /**

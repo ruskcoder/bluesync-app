@@ -128,6 +128,17 @@ class CallActivity : ComponentActivity() {
         }
     }
 
+    // The recording copies this window while it is on screen, full size or floating.
+    override fun onStart() {
+        super.onStart()
+        CallRecorder.window = window
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (CallRecorder.window === window) CallRecorder.window = null
+    }
+
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         // From Android 12 the system enters picture-in-picture on its own (see [updatePipParams]).

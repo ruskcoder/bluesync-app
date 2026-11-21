@@ -287,12 +287,19 @@ impl FTSession {
     }
 
     fn unpack_participants(&mut self, participants: &[ConversationParticipant], token: &[u8]) {
+        // Our own entry is ours to keep: a snapshot from someone else that leaves us out (sent
+        // before they saw us join) used to clear it here, and the loop below then refused to set it
+        // back, so after any group update we no longer counted as in the call.
+        let mine = Some(base64_encode(&token));
         for participant in self.participants.values_mut() {
-            participant.active = None;
+            if participant.token != mine {
+                participant.active = None;
+            }
         }
         for participant in participants {
+            let Some(handle) = participant.handle.as_ref() else { continue };
             let ftparticipant = self.participants.entry(participant.identifier.to_string()).or_default();
-            ftparticipant.handle = handle_to_ids(participant.handle.as_ref().expect("No handle?"));
+            ftparticipant.handle = handle_to_ids(handle);
             ftparticipant.participant_id = participant.identifier;
             // don't let other participants tell us whether we are active or not
             if Some(base64_encode(&token)) != ftparticipant.token {
@@ -429,6 +436,22 @@ pub struct LetMeInRequest {
     pub token: Vec<u8>,
     pub delegation_uuid: Option<String>,
     pub usage: Option<String>,
+}
+
+/// Whether a join or group update says the call is a video call, when it says at all.
+///
+/// iPhones don't always fill in `video`: a message can carry only `videoEnabled`, or only the
+/// sender's `avMode` (2 for video, 1 for audio, as [`my_conv_participant`] sends it). Reading
+/// `video` alone left a video call ringing and connecting as audio (no camera, no remote tiles
+/// set up) whenever the iPhone used one of the other two, or kept whatever mode the conversation's
+/// previous call left behind.
+fn context_video(context: &ConversationParticipantDidJoinContext) -> Option<bool> {
+    let mode = |m: i32| match m { 2 => Some(true), 1 => Some(false), _ => None };
+    context.video
+        .or(context.video_enabled)
+        .or_else(|| context.message.as_ref().and_then(|m| m.av_mode).and_then(mode))
+        .or_else(|| context.message.as_ref()
+            .and_then(|m| m.active_participants.iter().find_map(|p| p.av_mode.and_then(mode))))
 }
 
 fn participant_from_meta(id: ParticipantID, ids_sender: &str, avc_data: Vec<u8>, message: &ConversationMessage, context: &ConversationParticipantDidJoinContext) -> ConversationParticipant {
@@ -826,10 +849,17 @@ impl FTClient {
     pub async fn upgrade_to_video(&self, guid: &str, request: bool) -> Result<(), PushError> {
         let mut state = self.state.write().await;
         let state = &mut *state;
-        let session = state.sessions.get_mut(guid).expect("No session found!");
-
-        let my_handle = session.my_handles.first().expect("No handle").clone();
+        // Not `expect`: this runs on the push reader for an upgrade request from the network, and a
+        // request for a call we no longer track panicked that task, after which nothing rang again.
+        let Some(session) = state.sessions.get_mut(guid) else {
+            warn!("Video upgrade for unknown call {guid}");
+            return Ok(());
+        };
         if session.is_video { return Ok(()); }
+        let Some(my_handle) = session.my_handles.first().cloned() else {
+            warn!("Video upgrade for {guid}, but no handle of ours is known on it");
+            return Ok(());
+        };
 
         if request {
             let mut message = ConversationMessage::default();
@@ -1555,9 +1585,20 @@ impl FTClient {
                 ConversationMessageType::Decline => {
                     let mut state = self.state.write().await;
                     if let Some(session) = state.sessions.get_mut(&decoded.conversation_group_uuid_string) {
-                        session.is_ringing_inaccurate = false;
-                        session.mode = Some(FTMode::MissedOutgoing); // mark as incoming
-                        self.leave(session).await?;
+                        // One person declining a group call is not the call ending: the others may
+                        // still be ringing, or already in it. Leaving here hung up on all of them
+                        // the moment anyone declined. Only a one-to-one call is over on a decline;
+                        // for a group, whoever handles the event decides.
+                        let others = session.members.iter()
+                            .filter(|m| !session.my_handles.iter().any(|h| h.eq_ignore_ascii_case(&m.handle)))
+                            .count();
+                        if others <= 1 {
+                            session.is_ringing_inaccurate = false;
+                            session.mode = Some(FTMode::MissedOutgoing); // mark as incoming
+                            self.leave(session).await?;
+                        } else {
+                            info!("Decline from {sender} in a group call; staying in it");
+                        }
                         (self.update_state)(&state);
                     }
                     Some(FTMessage::Decline { guid: decoded.conversation_group_uuid_string.clone() })
@@ -1625,7 +1666,7 @@ impl FTClient {
                     }
 
                     info!("here");
-                    if let Some(video) = decoded_context.video {
+                    if let Some(video) = context_video(&decoded_context) {
                         session.is_video = video;
                     }
 
@@ -1684,7 +1725,7 @@ impl FTClient {
                     if let Some(link) = &message.link {
                         session.link = Some(link.clone());
                     }
-                    if let Some(video) = decoded_context.video {
+                    if let Some(video) = context_video(&decoded_context) {
                         session.is_video = video;
                     }
                     if let Some(report) = &message.report_data {

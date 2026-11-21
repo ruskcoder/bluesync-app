@@ -51,6 +51,10 @@ import com.ruskcoder.messages.ui.components.settings.SettingsSegmented
 import com.ruskcoder.messages.ui.components.settings.SettingsToggle
 import com.ruskcoder.messages.ui.components.AppDialog
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.AutoDelete
+import androidx.compose.material.icons.outlined.RadioButtonChecked
+import com.ruskcoder.messages.facetime.CallRecordings
+import com.ruskcoder.messages.ui.components.settings.SettingsChoice
 
 
 /** Ported from `settings/chats.tsx`. */
@@ -217,6 +221,26 @@ fun ChatsSettingsScreen(settingsRepository: SettingsRepository, chatRepository: 
                 checked = settings.enterToSend,
                 onCheckedChange = { v -> settingsRepository.update { it.copy(enterToSend = v) } },
             )
+        }
+
+        if (CallRecordings.supported) {
+            SettingsGroup(title = "Calls") {
+                SettingsToggle(
+                    icon = Icons.Outlined.RadioButtonChecked,
+                    title = "Record calls",
+                    description = "Saves every FaceTime call, as it looks on your screen, to the ${CallRecordings.ALBUM} album. The other person isn't told.",
+                    checked = settings.recordCalls,
+                    onCheckedChange = { v -> settingsRepository.update { it.copy(recordCalls = v) } },
+                )
+                SettingsChoice(
+                    icon = Icons.Outlined.AutoDelete,
+                    title = "Delete recordings",
+                    options = CallRecordings.RETENTION_CHOICES,
+                    selected = settings.callRecordingRetentionDays,
+                    label = CallRecordings::retentionLabel,
+                    onSelect = { days -> settingsRepository.update { it.copy(callRecordingRetentionDays = days) } },
+                )
+            }
         }
 
         SettingsGroup(

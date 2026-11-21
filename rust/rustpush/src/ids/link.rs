@@ -2642,7 +2642,11 @@ impl GlobalLink {
     }
 
     fn handle_session_state(&self, generation: u32, published_streams: &[IdsqrProtoPeerPublishedStream], subscribed_streams: &[u32], state: &mut GlobalLinkState) {
-        if !published_streams.is_empty() || !subscribed_streams.is_empty() {
+        // Only a non-empty subscription list says what the others want from us. A state carrying
+        // published streams alone (or the ambiguous empty return below) used to be forwarded as "send
+        // on nothing", which tore down our microphone and camera senders mid-call in group mode:
+        // everyone else stopped hearing and seeing us until the next subscription update.
+        if !subscribed_streams.is_empty() {
             let _ = self.state_send.try_send(GlobalLinkChange::RequestedStreams(subscribed_streams.to_vec()));
         }
         // participants_generation needs to be separate from session_generation to avoid ignoring

@@ -92,6 +92,8 @@ pub trait CallEvents: Send + Sync + std::fmt::Debug {
     /// stops (screen sharing ended, camera turned off) sends no last frame, so this is the only
     /// sign that its picture should go away.
     fn on_remote_video_state(&self, participant: u64, camera: bool, screen: bool);
+    /// Whether a participant's microphone is muted, sent when it changes.
+    fn on_remote_audio_state(&self, participant: u64, muted: bool);
     /// One codec frame from a remote audio stream: the microphone, or with `screen` the system
     /// audio that comes with a screen share. The two need their own decoders.
     fn on_audio_frame(&self, participant: u64, screen: bool, payload_type: u8, frame: Vec<u8>);
@@ -137,7 +139,12 @@ impl Session {
                     Err(broadcast::error::RecvError::Closed) => break,
                 };
                 let Some(facetime) = pump.upgrade() else { break };
-                facetime.handle(message).await;
+                // Each message on its own task, awaited so they still go in order: rustpush has
+                // `expect`s and `unwrap`s on what comes off the wire, and a panic here used to end
+                // this loop, after which no call ever rang again until the app restarted.
+                if let Err(err) = tokio::spawn(async move { facetime.handle(message).await }).await {
+                    warn!("FaceTime: handling a push panicked; carrying on: {err}");
+                }
             }
             info!("FaceTime push reader stopped");
         });
@@ -187,7 +194,14 @@ impl FaceTime {
         }
         info!("FaceTime: call {guid} is ringing");
         call.start_media().await;
+        call.give_up_ringing(CallState::RingingOut, std::time::Duration::from_secs(60));
         Ok(call)
+    }
+
+    /// Whether a call with exactly these people is going on without us, the one [place_call] would
+    /// join. The chat header asks this to offer "Join" instead of the plain FaceTime button.
+    pub async fn has_ongoing(&self, handles: Vec<String>) -> bool {
+        handles.len() > 1 && self.ongoing_with(&handles).await.is_some()
     }
 
     /// Join a call that is already going on, by its conversation id.
@@ -206,9 +220,9 @@ impl FaceTime {
             let joined = match state.sessions.get_mut(&guid) {
                 Some(session) => {
                     drop_stale_connection(session).await;
-                    if video {
-                        session.is_video = true;
-                    }
+                    // As chosen now, not as the conversation's previous call left it: joining as
+                    // audio after a video call in the same group announced us as video.
+                    session.is_video = video;
                     self.client.join(session, false).await.map_err(ImError::from)
                 }
                 None => Err(ImError::msg("That call is over")),
@@ -221,6 +235,7 @@ impl FaceTime {
             }
         }
         call.start_media().await;
+        call.give_up_ringing(CallState::Connecting, std::time::Duration::from_secs(30));
         Ok(call)
     }
 
@@ -306,8 +321,20 @@ impl FaceTime {
                 }
             }
             FTMessage::Decline { guid } => {
-                if let Some(call) = self.call(&guid) {
+                let Some(call) = self.call(&guid) else { return };
+                // Somebody else turning down the same group invitation that is ringing us is no
+                // reason for ours to stop; our own other devices answer as RespondedElsewhere.
+                if call.current_state() == CallState::RingingIn {
+                    return;
+                }
+                // A group call is over only once everyone has declined and nobody is in it. Ending
+                // it on the first decline hung up on the people who had answered or were ringing.
+                let declined = call.media.declines.fetch_add(1, Ordering::Relaxed) as usize + 1;
+                if call.remote.len() <= 1 || (declined >= call.remote.len() && !call.anyone_else_active().await) {
                     call.end(Some("Declined".to_string())).await;
+                } else {
+                    info!("FaceTime: {declined} of {} declined call {guid}; still going", call.remote.len());
+                    call.participants_changed().await;
                 }
             }
             FTMessage::RespondedElsewhere { guid } => {
@@ -363,6 +390,7 @@ impl FaceTime {
         };
         info!("FaceTime: ringing for {guid} from {caller}, {} in it besides us", remote.len());
         let call = self.track(guid, remote, CallState::RingingIn, video);
+        call.give_up_ringing(CallState::RingingIn, std::time::Duration::from_secs(90));
         self.listener.on_incoming_call(call, caller, video);
     }
 }
@@ -472,6 +500,13 @@ struct Media {
     screen_awaiting_key: AtomicBool,
     /// Key frames sent on the screen stream, each logged, to show whether requests are answered.
     screen_key_frames: std::sync::atomic::AtomicU32,
+    /// Declines received for this call, so a group call ends only once everyone has said no.
+    declines: std::sync::atomic::AtomicU32,
+    /// Per participant: when their microphone audio last arrived, and how many frames so far. Used
+    /// to log gaps in it, so a call shows how an iPhone's mute arrives (it is not a control message).
+    rx_audio_seen: Mutex<HashMap<u64, (std::time::Instant, u64)>>,
+    /// Per participant: whether their microphone was last reported muted, so a change is sent once.
+    remote_muted: Mutex<HashMap<u64, bool>>,
 }
 
 impl Media {
@@ -596,6 +631,7 @@ impl FaceTimeCall {
         }
         info!("FaceTime: answered call {}", self.guid);
         self.start_media().await;
+        self.give_up_ringing(CallState::Connecting, std::time::Duration::from_secs(30));
         Ok(())
     }
 
@@ -647,6 +683,14 @@ impl FaceTimeCall {
 
     pub async fn set_video_enabled(&self, enabled: bool) -> Result<()> {
         self.media.video_on.store(enabled, Ordering::Relaxed);
+        // Turning the camera on in an audio call: the stream state alone left the far end treating
+        // it as FaceTime Audio. Ask for the upgrade the way an iPhone does, which also re-announces
+        // us as a video participant. A no-op once the call is video.
+        if enabled {
+            if let Err(err) = self.client.upgrade_to_video(&self.guid, true).await {
+                warn!("FaceTime: could not upgrade call {} to video: {err}", self.guid);
+            }
+        }
         if let Some(av) = self.av_session().await {
             av.set_video_enabled(enabled).await?;
         }
@@ -880,6 +924,32 @@ impl FaceTimeCall {
         self.finish(reason);
     }
 
+    /// Give up on a call still in `ringing` after `after`. Nothing else ever did: a call nobody
+    /// answered rang out until it was hung up by hand, and one whose caller's "left" never reached
+    /// us rang here for good. Ringing out, the others are told (their phones stop too) and it ends
+    /// as no answer; ringing in, it just stops here, and is filed as missed.
+    fn give_up_ringing(self: &Arc<Self>, ringing: CallState, after: std::time::Duration) {
+        let weak = Arc::downgrade(self);
+        tokio::spawn(async move {
+            tokio::time::sleep(after).await;
+            let Some(call) = weak.upgrade() else { return };
+            if call.current_state() != ringing {
+                return;
+            }
+            // Answered just now, with the media still coming up: not unanswered.
+            if ringing == CallState::RingingOut && call.anyone_else_active().await {
+                return;
+            }
+            info!("FaceTime: call {} rang for {}s unanswered; giving up", call.guid, after.as_secs());
+            match ringing {
+                CallState::RingingOut => call.end(Some("No answer".to_string())).await,
+                // Answered or joined, but the media never came up and nothing said it failed.
+                CallState::Connecting => call.end(Some("The call could not be connected".to_string())).await,
+                _ => call.finish(None),
+            }
+        });
+    }
+
     fn drop_senders(&self) {
         *self.media.audio.lock().unwrap() = None;
         *self.media.camera.lock().unwrap() = None;
@@ -945,6 +1015,22 @@ impl FaceTimeCall {
                         info!("FaceTime: rx audio #{n} {:?} ts={} dropped={} len={} {}", message.r#type, message.timestamp,
                             message.prev_dropped, data.len(), hex(data));
                     }
+                    // Muting on an iPhone sends nothing on the control channel or over IDS (checked
+                    // on a one-to-one call), so it must show in the audio itself. Log every gap and
+                    // a sample of frame sizes until a call says which.
+                    let now = std::time::Instant::now();
+                    let mut seen = call.media.rx_audio_seen.lock().unwrap();
+                    let entry = seen.entry(message.stream.participant).or_insert((now, 0));
+                    let gap = now.duration_since(entry.0);
+                    if gap >= std::time::Duration::from_millis(500) {
+                        info!("FaceTime: mic audio from {} resumed after {}ms ({:?}, {} bytes, ts {}, dropped {}): {}",
+                            message.stream.participant, gap.as_millis(), message.r#type, data.len(), message.timestamp,
+                            message.prev_dropped, hex(&data[..data.len().min(24)]));
+                    } else if entry.1 % 250 == 0 {
+                        info!("FaceTime: mic audio from {} frame #{} ({:?}, {} bytes): {}", message.stream.participant,
+                            entry.1, message.r#type, data.len(), hex(&data[..data.len().min(24)]));
+                    }
+                    *entry = (now, entry.1 + 1);
                 }
             }
             if let (4, ChannelFrame::Sample(data)) = (message.stream.stream_index, &message.frame) {
@@ -1015,6 +1101,31 @@ impl FaceTimeCall {
             AVControlCommand::SelectStreams(streams) => {
                 {
                     let mut layout = self.media.layout.lock().unwrap();
+                    // Group mode sends only on the streams the others subscribed to, and a state
+                    // update can arrive listing none of ours for the microphone (published streams
+                    // only, or before anyone has subscribed). Taking that at its word left the call
+                    // with no audio sender at all: everyone else heard nothing. The microphone is
+                    // always wanted, so keep the last mic selection, or failing that the mic
+                    // group's own lowest stream.
+                    let mut streams = streams;
+                    if let Some(map) = streams.as_mut() {
+                        let has_mic = map.get(&MIC_GROUP).is_some_and(|s| !s.is_empty());
+                        if !has_mic {
+                            let previous = layout.streams.as_ref()
+                                .and_then(|m| m.get(&MIC_GROUP))
+                                .filter(|s| !s.is_empty())
+                                .cloned();
+                            let fallback = previous.or_else(|| {
+                                av.av_config.stream_groups.get(&MIC_GROUP)
+                                    .and_then(|g| g.streams.keys().min().copied())
+                                    .map(|i| vec![i])
+                            });
+                            if let Some(mic) = fallback {
+                                info!("FaceTime: selection had no microphone stream; keeping mic on {mic:?}");
+                                map.insert(MIC_GROUP, mic);
+                            }
+                        }
+                    }
                     layout.known = true;
                     layout.streams = streams;
                 }
@@ -1072,6 +1183,17 @@ impl FaceTimeCall {
                     info!("FaceTime: participant {participant} stream groups {groups:?} (system audio {})",
                         if on(SYSTEM_AUDIO_GROUP) { "on" } else { "off" });
                     events.on_remote_video_state(participant as u64, on(CAMERA_GROUP), on(SCREEN_GROUP));
+                    // The microphone group read the way the camera's is: anything but on is muted.
+                    // Unconfirmed as an iPhone's mute: in a one-to-one call it stayed on (1) while
+                    // the iPhone muted, so there the signal is elsewhere (see `rx_audio_seen`).
+                    if let Some(&mic) = groups.get(&MIC_GROUP) {
+                        let muted = mic != 1;
+                        let changed = self.media.remote_muted.lock().unwrap().insert(participant as u64, muted) != Some(muted);
+                        if changed {
+                            info!("FaceTime: participant {participant} microphone {}", if muted { "muted" } else { "on" });
+                            events.on_remote_audio_state(participant as u64, muted);
+                        }
+                    }
                 }
             }
             AVControlCommand::AVControl { .. } => {}

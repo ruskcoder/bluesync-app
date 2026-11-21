@@ -1133,6 +1133,29 @@ fn to_event(inst: MessageInst, local_handles: &[String]) -> Option<IncomingEvent
 // ---------------------------------------------------------------------------
 
 impl Session {
+    /// A conversation that replies from a handle this device no longer holds is moved onto one it
+    /// does. Otherwise every send in it would go out under an address Apple no longer routes to us.
+    pub(crate) async fn resolve_sender(&self, client: &rustpush::IMClient, mut chat: ChatTarget) -> ChatTarget {
+        let handles = client.identity.get_handles().await;
+        if handles.is_empty() || handles.contains(&chat.sender) {
+            return chat;
+        }
+        let replacement = handles
+            .iter()
+            .find(|h| chat.participants.contains(h))
+            .unwrap_or(&handles[0])
+            .clone();
+        for participant in chat.participants.iter_mut() {
+            if *participant == chat.sender {
+                *participant = replacement.clone();
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        chat.participants.retain(|p| seen.insert(p.clone()));
+        chat.sender = replacement;
+        chat
+    }
+
     /// Acknowledge a successfully decrypted inbound message before exposing it to Kotlin.
     async fn acknowledge(&self, client: &rustpush::IMClient, inst: &MessageInst) -> Result<()> {
         if let Some(context) = &inst.certified_context {

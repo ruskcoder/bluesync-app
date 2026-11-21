@@ -82,6 +82,9 @@ interface CallMediaSink {
      */
     fun onRemoteVideoState(participant: Long, camera: Boolean, screen: Boolean)
 
+    /** A participant muted or unmuted their microphone. Ignored unless the sink overrides this. */
+    fun onRemoteAudioState(participant: Long, muted: Boolean) {}
+
     fun onAudioFrame(participant: Long, payload: AudioPayload, frame: ByteArray)
 
     /**
@@ -104,6 +107,9 @@ interface CallMediaSink {
 /** Places outgoing calls and announces incoming ones; implemented over the Rust session. */
 interface FaceTimeBackend {
     suspend fun placeCall(handles: List<String>, video: Boolean): CallTransport
+
+    /** A group call with exactly [handles] is going on without us, one [placeCall] would join. */
+    suspend fun hasOngoing(handles: List<String>): Boolean
 }
 
 enum class CallPhase { RINGING_IN, RINGING_OUT, CONNECTING, CONNECTED, ENDED }
@@ -123,11 +129,11 @@ enum class VideoCodec(val mime: String) {
  * AAC variants are AAC-ELD at 24kHz in 20ms packets and 48kHz in 10ms packets.
  *
  * [sampleRate] is the PCM rate the codec runs at, not the RTP clock: the microphone stream's RTP
- * clock is 24kHz whatever the codec (`StreamId::clock_rate` in avconference). The EVS bandwidth
- * Apple uses is not confirmed; wideband is the assumption until a capture says otherwise.
+ * clock is 24kHz whatever the codec (`StreamId::clock_rate` in avconference). EVS is decoded at
+ * 48kHz, which holds whatever bandwidth Apple codes at (the decoder resamples to its output rate).
  */
 enum class AudioPayload(val rtpType: Int, val sampleRate: Int, val frameMs: Int) {
-    EVS(108, 16_000, 20),
+    EVS(108, 48_000, 20),
     AAC_ELD(104, 24_000, 20),
     AAC_ELD_48(101, 48_000, 10);
 
@@ -144,7 +150,10 @@ class CallParticipant(
     val videoOn: Boolean,
     val screenSharing: Boolean,
     val muted: Boolean,
-)
+) {
+    fun withMuted(muted: Boolean) =
+        if (muted == this.muted) this else CallParticipant(id, handle, videoOn, screenSharing, muted)
+}
 
 class EncodedVideoFrame(
     val data: ByteArray,

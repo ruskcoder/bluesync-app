@@ -80,6 +80,11 @@ object CallManager {
 
     private const val TAG = "CallManager"
     private const val CONFIG_RETRY_MS = 1_000L
+
+    /** End reasons the core gives for a call that rang and ended unconnected (kotlin_api/facetime.rs). */
+    private const val REASON_DECLINED = "Declined"
+    private const val REASON_ELSEWHERE = "Answered on another device"
+    private val RANG_REASONS = setOf(REASON_DECLINED, "No answer", REASON_ELSEWHERE)
     private const val CAMERA_MIN_BITRATE = 150_000
     private const val CAMERA_MAX_BITRATE = 2_500_000
     private const val SCREEN_MIN_BITRATE = 300_000
@@ -120,14 +125,43 @@ object CallManager {
                 if (ringing) Ringer.start(appContext) else Ringer.stop()
             }
         }
-        // The earpiece is only for a FaceTime Audio call with nobody's camera on: the moment a camera
-        // comes on, or on any FaceTime video call, the sound goes back to the loudspeaker.
+        // Every call is one kind of call: video while anybody's picture is up, audio while nobody's
+        // is. Video always plays on the loudspeaker, so the moment a picture comes on the sound moves
+        // there; when the last one goes off it goes back to wherever it was before (the earpiece for
+        // a call that was audio until then, the loudspeaker for one placed or answered as video).
         scope.launch {
-            state.map { it != null && it.phase != CallPhase.RINGING_IN && it.phase != CallPhase.ENDED && !it.speaker && !earpieceAllowed(it) }
+            state.map { it != null && it.phase == CallPhase.CONNECTED && videoActive(it) }
                 .distinctUntilChanged()
-                .collect { stuck -> if (stuck && call?.audio?.headsetConnected() == false) setSpeaker(true) }
+                .collect { video ->
+                    val s = state.value ?: return@collect
+                    val headset = call?.audio?.headsetConnected() == true
+                    if (video) {
+                        speakerBeforeVideo = s.speaker
+                        if (!s.speaker && !headset) setSpeaker(true)
+                    } else {
+                        val before = speakerBeforeVideo ?: return@collect
+                        speakerBeforeVideo = null
+                        if (s.phase == CallPhase.CONNECTED && before != s.speaker && !headset) setSpeaker(before)
+                    }
+                }
+        }
+        // Recordings past the age the setting allows leave the album: at launch, and whenever the
+        // setting is changed.
+        scope.launch(Dispatchers.IO) {
+            (appContext as com.ruskcoder.messages.MessagesApp).container.settingsRepository.settings
+                .map { it.callRecordingRetentionDays }
+                .distinctUntilChanged()
+                .collect { days ->
+                    runCatching { CallRecordings.prune(appContext, days) }
+                        .onFailure { Log.w(TAG, "Pruning call recordings failed", it) }
+                }
         }
     }
+
+    /** The loudspeaker choice from before a picture came on, put back once nobody's is up. */
+    @Volatile private var speakerBeforeVideo: Boolean? = null
+
+    private fun settings() = (appContext as com.ruskcoder.messages.MessagesApp).container.settingsRepository.settings.value
 
     // ---- entry points -------------------------------------------------------------------------
 
@@ -160,6 +194,10 @@ object CallManager {
         CallTelecom.reportIncoming(appContext, identity.name, transport.remoteHandles.firstOrNull(), video)
         CallService.start(appContext)
     }
+
+    /** A group call with these people is live without us, so the chat offers to join it. */
+    suspend fun ongoingIn(handles: List<String>): Boolean =
+        handles.size > 1 && runCatching { backend?.hasOngoing(handles) }.getOrNull() == true
 
     /** Start an outgoing call. Fails into an ended state when FaceTime isn't available. */
     fun placeCall(handles: List<String>, displayName: String, video: Boolean) {
@@ -326,8 +364,14 @@ object CallManager {
         }
     }
 
-    /** Whether the call may be on the earpiece: a FaceTime Audio call, with nobody's camera on. */
-    private fun earpieceAllowed(s: CallUiState) = !s.videoCall && !s.cameraOn && s.remoteVideo.isEmpty()
+    /**
+     * Whether anybody's picture is up: your camera, or anyone else's camera or shared screen. This,
+     * not how the call was placed, is what makes it a video call right now.
+     */
+    internal fun videoActive(s: CallUiState) = s.cameraOn || s.remoteVideo.isNotEmpty()
+
+    /** Whether the call may be on the earpiece: nobody's picture is up. */
+    private fun earpieceAllowed(s: CallUiState) = !videoActive(s)
 
     fun setSpeaker(on: Boolean) {
         val active = call ?: return
@@ -417,8 +461,9 @@ object CallManager {
         _state.value?.let { recordInChat(it, reason, call?.transport) }
         val active = call
         call = null
-        active?.release()
+        val recorder = active?.release()
         if (active == null) camera?.release()
+        if (recorder != null) saveRecording(recorder, _state.value?.displayName.orEmpty())
         camera = null
         localPreview = null
         _state.update { it?.copy(phase = CallPhase.ENDED, endedReason = reason) }
@@ -435,6 +480,23 @@ object CallManager {
         }
     }
 
+    /** Closes [recorder]'s file and files it in the gallery album, off the caller's thread. */
+    private fun saveRecording(recorder: CallRecorder, with: String) {
+        scope.launch(Dispatchers.IO) {
+            val file = runCatching { recorder.finish() }.onFailure { Log.w(TAG, "Finishing the recording failed", it) }.getOrNull()
+                ?: return@launch
+            val saved = CallRecordings.save(appContext, file, with)
+            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                android.widget.Toast.makeText(
+                    appContext,
+                    if (saved) "Call recording saved to ${CallRecordings.ALBUM}" else "Couldn't save the call recording",
+                    android.widget.Toast.LENGTH_SHORT,
+                ).show()
+            }
+            runCatching { CallRecordings.prune(appContext, settings().callRecordingRetentionDays) }
+        }
+    }
+
     /** The call [CallUiState.id] last filed, so a call that ends twice — we hang up, the far end confirms — is logged once. */
     @Volatile private var recordedId: Long? = null
 
@@ -442,21 +504,26 @@ object CallManager {
      * Leave the call in its conversation, worded the way a phone's recents word it.
      *
      * A call that never got as far as ringing anyone (FaceTime unavailable, the lookup failed) is
-     * not a call anybody would expect to find there, and is left out.
+     * not a call anybody would expect to find there, and is left out. One that rang and ended
+     * without connecting (they declined, nobody answered, it was picked up on another device) is
+     * kept, the way a phone's recents keep it; those used to be dropped with the failures.
      */
     private fun recordInChat(s: CallUiState, reason: String?, transport: CallTransport?) {
         if (s.phase == CallPhase.ENDED || recordedId == s.id) return
         recordedId = s.id
         val connectedAt = s.connectedAt
-        if (connectedAt == null && reason != null) return
+        val elsewhere = reason == REASON_ELSEWHERE
+        if (connectedAt == null && reason != null && reason !in RANG_REASONS) return
         val kind = if (s.videoCall) "FaceTime Video" else "FaceTime Audio"
         val seconds = connectedAt?.let { (SystemClock.elapsedRealtime() - it) / 1000 } ?: 0
-        val missed = s.incoming && connectedAt == null && !s.endedByMe
+        val missed = s.incoming && connectedAt == null && !s.endedByMe && !elsewhere
         val title = if (missed) "Missed $kind" else kind
         val detail = when {
             connectedAt != null -> callLength(seconds)
+            elsewhere -> "Answered on another device"
             missed -> ""
             s.incoming -> "Declined"
+            reason == REASON_DECLINED -> "Declined"
             s.endedByMe -> "Cancelled"
             else -> "No answer"
         }
@@ -533,7 +600,11 @@ object CallManager {
         private var screenEncoder: VideoEncoder? = null
         private val remote = HashMap<StreamKey, RemoteStream>()
         private val rotations = java.util.concurrent.ConcurrentHashMap<Long, Int>()
+        /** Who is muted, kept apart from the participant list: the list is rebuilt on every join or leave. */
+        private val muted = java.util.concurrent.ConcurrentHashMap<Long, Boolean>()
         private var mediaStarted = false
+        /** Recording the call, when the setting is on; started with the media, handed back by [release]. */
+        @Volatile private var recorder: CallRecorder? = null
 
         fun startCamera() {
             val front = _state.value?.frontCamera ?: true
@@ -588,7 +659,11 @@ object CallManager {
                 screenContent = true,
             ) { frame -> transport.sendVideo(VideoSource.SCREEN, frame) }
             screenEncoder = encoder
-            if (!screen.start(resultCode, data, encoder.inputSurface, size)) {
+            // While recording, the share runs through the recorder, which passes every frame on
+            // and records it too: the recording shows what you showed them.
+            val target = recorder?.openScreenTee(encoder.inputSurface, size) ?: encoder.inputSurface
+            if (!screen.start(resultCode, data, target, size)) {
+                if (target !== encoder.inputSurface) recorder?.closeScreenTee()
                 encoder.release()
                 screenEncoder = null
                 return false
@@ -599,6 +674,7 @@ object CallManager {
 
         fun stopScreen() {
             screen.stop()
+            if (screenEncoder != null) recorder?.closeScreenTee()
             screenEncoder?.release()
             screenEncoder = null
             applyBitrates()
@@ -632,18 +708,32 @@ object CallManager {
             mediaStarted = true
             Log.i(TAG, "media starting: audio ${transport.sendAudioPayload}, camera ${if (wantVideo) "on" else "off"}")
             audio.enterCallMode()
-            // Every call starts on the loudspeaker, unless a headset is carrying the sound.
-            val speaker = !audio.headsetConnected()
+            // A call that starts with a picture up starts on the loudspeaker; one that starts as
+            // audio starts on the earpiece, the way a phone call does. A headset takes either.
+            val s = _state.value
+            val speaker = !audio.headsetConnected() && (wantVideo || (s != null && videoActive(s)))
             if (!CallTelecom.routeToSpeaker(speaker)) audio.setSpeaker(speaker)
             _state.update { it?.copy(speaker = speaker) }
             audio.startCapture(transport.sendAudioPayload)
             if (wantVideo && cameraEncoder == null) startCamera()
+            startRecording()
         }
 
-        fun release() {
+        private fun startRecording() {
+            if (!CallRecordings.supported || !settings().recordCalls) return
+            val started = runCatching { CallRecorder(appContext) }
+                .onFailure { Log.w(TAG, "Couldn't start recording the call", it) }
+                .getOrNull() ?: return
+            recorder = started
+            audio.recordTap = started::pushAudio
+        }
+
+        /** Tears the call's media down; hands back its recording, still to be finished, if there was one. */
+        fun release(): CallRecorder? {
             stopScreen()
             stopCamera()
             camera.release()
+            audio.recordTap = null
             audio.release()
             if (mediaStarted) audio.exitCallMode()
             synchronized(this) {
@@ -651,6 +741,7 @@ object CallManager {
                 remote.clear()
             }
             transport.setSink(null)
+            return recorder.also { recorder = null }
         }
 
         // ---- CallMediaSink ----
@@ -703,7 +794,7 @@ object CallManager {
             }
             _state.update { s ->
                 s?.copy(
-                    participants = participants,
+                    participants = participants.map { it.withMuted(muted[it.id] == true) },
                     remoteVideo = s.remoteVideo.filter { it.key.participant in present } +
                         shown.filter { new -> s.remoteVideo.none { it.key == new.key } },
                 )
@@ -730,6 +821,14 @@ object CallManager {
                 } else {
                     _state.update { s -> s?.copy(remoteVideo = s.remoteVideo.filter { it.key != key }) }
                 }
+            }
+        }
+
+        override fun onRemoteAudioState(participant: Long, muted: Boolean) {
+            if (this.muted.put(participant, muted) == muted) return
+            Log.i(TAG, "remote microphone of $participant is ${if (muted) "muted" else "on"}")
+            _state.update { s ->
+                s?.copy(participants = s.participants.map { if (it.id == participant) it.withMuted(muted) else it })
             }
         }
 

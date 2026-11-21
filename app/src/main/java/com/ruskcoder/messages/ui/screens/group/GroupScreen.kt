@@ -81,6 +81,10 @@ import com.ruskcoder.messages.ui.components.FrostedSection
 import com.ruskcoder.messages.ui.components.SectionInset
 import com.ruskcoder.messages.ui.components.GroupAvatarCluster
 import com.ruskcoder.messages.ui.components.MemberList
+import com.ruskcoder.messages.ui.components.MemberActions
+import com.ruskcoder.messages.ui.components.rememberMemberFaceTime
+import com.ruskcoder.messages.ui.components.rememberPhoneDialer
+import androidx.compose.runtime.rememberUpdatedState
 import com.ruskcoder.messages.ui.theme.LocalSettings
 
 /** Daylight between one panel and the next. */
@@ -163,6 +167,19 @@ fun GroupScreen(
     val media = remember(thread) { sharedMediaOf(thread) }
 
     val scroll = rememberScrollState()
+
+    val dial = rememberPhoneDialer()
+    val memberFaceTime = rememberMemberFaceTime()
+    val latestOpenChat by rememberUpdatedState(onOpenChat)
+    val latestShowContact by rememberUpdatedState(onShowContact)
+    val memberActions = remember(dial, memberFaceTime) {
+        MemberActions(
+            onMessage = { member -> latestOpenChat(member.id) },
+            onCall = { member -> dial(member.phone?.takeIf { it.isNotBlank() } ?: member.id, member.name) },
+            onFaceTime = memberFaceTime,
+            onDetails = { member -> latestShowContact(member.id) },
+        )
+    }
 
     // Same frosted sheet the one-to-one details page wears, over a copy of the conversation it was
     // opened from, and the same travelling header — the two pages are one page seen from either
@@ -268,10 +285,8 @@ fun GroupScreen(
             FrostedSection {
                 MemberList(
                     members = members,
-                    view = settings.memberView,
+                    actions = memberActions,
                     onAddPeople = { showAddPeople = true },
-                    onMessage = { member -> onOpenChat(member.id) },
-                    onShowContact = { member -> onShowContact(member.id) },
                     onRemove = { member ->
                         // The sender reads the live roster, sends the change, then writes the new
                         // list locally on success — writing it here first made Apple see no diff.

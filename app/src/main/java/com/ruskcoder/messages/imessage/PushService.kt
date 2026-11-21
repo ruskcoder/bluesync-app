@@ -17,6 +17,7 @@ import com.ruskcoder.messages.R
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import androidx.work.WorkManager
 import kotlinx.coroutines.launch
 
 /**
@@ -132,15 +133,10 @@ class PushService : Service() {
         // The service is sticky, but sticky is a request the system does not always honour — see
         // [ConnectionWatchdog], which checks every quarter of an hour that it is still here.
         ConnectionWatchdog.schedule(this)
-        // A registered phone number has to be re-proved by SMS before it lapses — see
-        // [PhoneRegistration.renewIfDue]. Checked once now, then by the worker.
-        val container = (application as MessagesApp).container
-        container.applicationScope.launch {
-            if (PhoneRegistration.registeredNumbers(container.imessageService).isNotEmpty()) {
-                PhoneRenewalWorker.schedule(this@PushService)
-                PhoneRegistration.renewIfDue(this@PushService, container.imessageService)
-            }
-        }
+        // Phone-number registration was removed (Apple refuses a number on a Mac identity). An
+        // install that ran it may still have its twice-daily renewal queued, for a class that no
+        // longer exists.
+        runCatching { WorkManager.getInstance(this).cancelUniqueWork("phone-renewal") }
         // Browsers linked in Settings → Web ride on the same foreground service: a phone that can
         // receive iMessage can be reached from the web, and one that can't has nothing to offer it.
         (application as MessagesApp).container.webBridge.start()

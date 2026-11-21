@@ -2219,7 +2219,9 @@ impl QuickRelayMkmMaterial {
 
 impl ParticipantEncryptionState {
     fn get_mkm_for(&self, key: &[u8]) -> Option<&QuickRelayMkmMaterial> {
-        self.mkm.iter().find(|i| &i.mki[..key.len()] == key)
+        // A prefix match, as before; slicing `mki[..key.len()]` panicked (and took the control
+        // task down with it) on a key id longer than the material's.
+        self.mkm.iter().find(|i| i.mki.starts_with(key))
     }
 
     fn try_decrypt(&mut self, session: &str) -> Result<Option<Vec<u8>>, PushError> {
@@ -4638,7 +4640,17 @@ impl AVSession {
                 let ((msg, _), packet) = SFramePacket::from_bytes((&sframe.data[1..], 0)).unwrap();
 
                 let Some(mkm) = mkms.get_mkm_for(&packet.key_id) else {
-                    warn!("No MKM exact!");
+                    // These arrive alongside the iPhone's 100ms link probes while its WRM alert is on,
+                    // with a 4-byte "key id" (002e0000) no media key has: likely not SFrame at all.
+                    // Logged raw, rate-limited, until a capture says what they are.
+                    static UNKNOWN_SFRAMES: AtomicU32 = AtomicU32::new(0);
+                    let n = UNKNOWN_SFRAMES.fetch_add(1, Ordering::Relaxed);
+                    if n < 10 || n % 200 == 0 {
+                        warn!("No MKM exact for participant {id} (#{n}, {:?}, {} bytes): key {} not among {:?}; raw {}",
+                            sframe.link, sframe.data.len(), encode_hex(&packet.key_id),
+                            mkms.mkm.iter().map(|m| encode_hex(&m.mki)).collect::<Vec<_>>(),
+                            encode_hex(&sframe.data[..sframe.data.len().min(48)]));
+                    }
                     return Ok(())
                 };
 
@@ -5933,9 +5945,12 @@ impl AVConfig {
                 // flag 4  -> payload 13   DTX/CN
                 // flag 8  -> payload 20   side/aux
                 // flag 64 -> payload 101
-                // default 0b1111. Flag 2 (EVS) is left out: the stream group no longer offers 108,
-                // but this bitfield still did, and the iPhone kept sending EVS we can't decode.
-                payloads: Some(0b1101),
+                // Keep 0b1111. Dropping flag 2 (EVS) to stop the iPhone sending EVS we can't decode
+                // (0b1101, Nov 2026) made it send no media at all in one-to-one calls, no audio and
+                // no video, even with its camera on, while control messages still flowed both ways.
+                // The last incoming media in any log predates that change. Audio-only calls still
+                // get EVS from an iPhone, which needs an EVS decoder, not a smaller offer here.
+                payloads: Some(0b1111),
                 cipher_suites: Some(5),
             }),
             camera_u1: Some(VcMediaNegotiationBlobV2CameraSettingsU1 {

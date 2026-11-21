@@ -94,6 +94,7 @@ object LogRedactor {
         apply(REDACTED, JSON_SECRET) { "${it.groupValues[1]}\"$REDACTED\"" }
         apply(REDACTED, PLIST_SECRET) { "${it.groupValues[1]}$REDACTED${it.groupValues[3]}" }
         apply(REDACTED, KV_SECRET) { "${it.groupValues[1]}$REDACTED" }
+        apply(REDACTED, SERIAL_IN_NAME) { "${it.groupValues[1]}$REDACTED" }
 
         // Everyone else's details: the account's own contacts, the numbers Apple offers to text.
         apply(EMAIL, EMAIL_PATTERN) { EMAIL }
@@ -202,6 +203,13 @@ object LogRedactor {
 
     private val KV_SECRET =
         Regex("""\b((?:$SENSITIVE)\s*[:=]\s*)[^\s,;&)\]}"']+""", RegexOption.IGNORE_CASE)
+
+    /**
+     * The Mac serial where it is part of a name rather than a field: the keystore alias
+     * `activation:<serial>` that rustpush logs on every activation, and the `Mac-<serial>` device
+     * name. Serials are 10 to 12 upper-case letters and digits.
+     */
+    private val SERIAL_IN_NAME = Regex("""\b(activation:|Mac-)[A-Z0-9]{10,12}\b""")
 
     private val EMAIL_PATTERN =
         Regex("""[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}""")

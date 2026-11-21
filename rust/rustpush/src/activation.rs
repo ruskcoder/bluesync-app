@@ -120,23 +120,44 @@ pub async fn activate(os_config: &dyn OSConfig) -> Result<KeyPairNew<RsaKey>, Pu
         activation_info: String,
     }
 
-    let request = REQWEST
+    let response = REQWEST
         .post(format!("https://albert.apple.com/deviceservices/deviceActivation?device={}", os_config.get_activation_device()))
         .header("User-Agent", os_config.get_normal_ua("ApplePushService/4.0"))
         .form(&FormBody { activation_info: plist_to_string(&request)? })
-        .send().await?
-        .text().await?;
+        .send().await?;
+    let status = response.status();
+    let request = response.text().await?;
 
-    let protocol = Regex::new(r"<Protocol>(.*)</Protocol>").unwrap();
-    let captures = protocol.captures(&request).ok_or(PushError::AlbertCertParseError)?;
-    
-    let parsed: Value = plist::from_bytes(captures[1].as_bytes())?;
+    // A rejected activation still comes back as a page, just without a certificate in it. Log what
+    // Apple said and carry its reason in the error, or every rejection reads the same.
+    let rejected = |why: &str| {
+        log::error!("albert activation {why} (HTTP {status}): {request}");
+        PushError::AlbertCertParseError(albert_reason(&request).unwrap_or_else(|| format!("HTTP {status}, {why}")))
+    };
 
-    let certificate = get_nested_value(&parsed, &["device-activation", "activation-record", "DeviceCertificate"]).and_then(|v| v.as_data()).ok_or(PushError::AlbertCertParseError)?;
+    let protocol = Regex::new(r"(?s)<Protocol>(.*?)</Protocol>").unwrap();
+    let Some(captures) = protocol.captures(&request) else { return Err(rejected("returned no Protocol")) };
+
+    let parsed: Value = plist::from_bytes(captures[1].trim().as_bytes())?;
+
+    let Some(certificate) = get_nested_value(&parsed, &["device-activation", "activation-record", "DeviceCertificate"]).and_then(|v| v.as_data()) else {
+        return Err(rejected("returned no DeviceCertificate"))
+    };
 
     Ok(KeyPairNew {
         cert: X509::from_pem(certificate)?.to_der()?,
         private: key
     })
+}
+
+/// The human-readable reason in a rejected activation, if Apple gave one. Albert answers a refusal
+/// with a plist or page carrying an error string under one of a few keys, and the HTML pages put it
+/// in the title.
+fn albert_reason(body: &str) -> Option<String> {
+    let keyed = Regex::new(r"(?s)<key>(?:ErrorMessage|ErrorDescription|ErrorTitle|Error|message|title)</key>\s*<string>([^<]+)</string>").unwrap();
+    let title = Regex::new(r"(?is)<title>([^<]+)</title>").unwrap();
+    keyed.captures(body).or_else(|| title.captures(body))
+        .map(|c| c[1].trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 

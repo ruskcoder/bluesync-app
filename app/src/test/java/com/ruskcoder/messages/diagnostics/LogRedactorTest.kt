@@ -95,6 +95,18 @@ class LogRedactorTest {
     }
 
     @Test
+    fun `the mac serial is removed from the activation key alias and device name`() {
+        val log = """
+            INFO [src/keystore.rs:537] Keystore importing alias activation:C02XK1ABJG5H
+            device name Mac-C02XK1ABJG5H
+        """.trimIndent()
+
+        val out = redact(log)
+        assertFalse(out.contains("C02XK1ABJG5H"))
+        assertTrue(out.contains("activation:<redacted>"))
+    }
+
+    @Test
     fun `the anisette request id is kept, because it is the point of the export`() {
         // The whole reason someone exports these logs is so the failure can be traced on the far
         // side. Over-redacting into `<redacted>` here would make the file worth nothing.

@@ -358,6 +358,15 @@ fun MessagesNavGraph(container: AppContainer, navController: NavHostController =
                 onOpenChat = { id -> navController.navigate(Routes.chat(id)) },
             )
         }
+        composable(
+            Routes.WHATS_NEW_ENTRY,
+            arguments = listOf(navArgument("key") { type = NavType.StringType }),
+        ) { backStackEntry ->
+            com.ruskcoder.messages.ui.screens.settings.WhatsNewDetailScreen(
+                entryKey = backStackEntry.arguments?.getString("key").orEmpty(),
+                onBack = navController::popBackStack,
+            )
+        }
         composable(Routes.SETTINGS) {
             SettingsHomeScreen(
                 onBack = navController::popBackStack,
@@ -412,6 +421,11 @@ fun MessagesNavGraph(container: AppContainer, navController: NavHostController =
                     onBack = navController::popBackStack,
                 )
                 "help" -> HelpScreen(onBack = navController::popBackStack)
+                "whatsnew" -> com.ruskcoder.messages.ui.screens.settings.WhatsNewScreen(
+                    settingsRepository = container.settingsRepository,
+                    onBack = navController::popBackStack,
+                    onOpenEntry = { entry -> navController.navigate(Routes.whatsNewEntry(entry.key)) },
+                )
                 "findmy" -> com.ruskcoder.messages.ui.screens.settings.FindMyScreen(
                     imessageService = container.imessageService,
                     contactsRepository = container.contactsRepository,

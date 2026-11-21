@@ -24,7 +24,11 @@ import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.VpnKey
 import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material.icons.rounded.LaptopMac
+import androidx.compose.material.icons.outlined.NewReleases
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
+import com.ruskcoder.messages.data.whatsnew.WhatsNew
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -74,10 +78,18 @@ fun SettingsHomeScreen(
         device = runCatching { imessageService.hardware()?.details() }.getOrNull()
     }
 
+    val newestWhatsNew = remember { WhatsNew.entries(context).firstOrNull()?.key }
+    val whatsNewUnread = newestWhatsNew != null && settings.whatsNewSeen != newestWhatsNew
+
     SettingsPage(
         title = "Settings",
         onBack = onBack,
         actions = {
+            IconButton(onClick = { onNavigate("whatsnew") }) {
+                BadgedBox(badge = { if (whatsNewUnread) Badge() }) {
+                    Icon(Icons.Outlined.NewReleases, contentDescription = "What's New")
+                }
+            }
             IconButton(onClick = { onNavigate("findmy") }) {
                 Icon(Icons.Outlined.LocationOn, contentDescription = "Find My")
             }

@@ -283,6 +283,8 @@ data class Settings(
     val photosWidgetCount: Int = 3,
     /** Whether the "+" card carries the gallery as a widget, not at all, or as its whole lower half. */
     val galleryMode: GalleryMode = GalleryMode.FULL,
+    /** The newest What's New entry (its `key`) that has been opened; anything newer shows a dot. */
+    val whatsNewSeen: String? = null,
 )
 
 /** The bubble text multiplier for the current setting, held inside the pinch's range. */

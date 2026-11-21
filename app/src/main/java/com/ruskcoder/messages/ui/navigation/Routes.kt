@@ -14,6 +14,8 @@ object Routes {
     const val CHAT = "chat/{id}?search={search}&message={message}"
     const val CONTACT = "contact/{id}"
     const val GROUP = "group/{id}"
+    /** One What's New release in full, opened from the list at `settings/whatsnew`. */
+    const val WHATS_NEW_ENTRY = "whatsnew/{key}"
 
     /** [search] opens the conversation with find-in-chat already up — where a details page sends you. */
     fun chat(id: String, search: Boolean = false) = "chat/$id?search=$search"
@@ -24,5 +26,6 @@ object Routes {
     fun contact(id: String) = "contact/$id"
     fun group(id: String) = "group/$id"
     fun settingsPage(page: String) = "settings/$page"
+    fun whatsNewEntry(key: String) = "whatsnew/${android.net.Uri.encode(key)}"
     fun search(chatId: String? = null) = if (chatId != null) "search?chatId=$chatId" else "search"
 }

@@ -1,0 +1,25 @@
+[
+  {
+    "version": "1.0",
+    "date": "2026-11-20",
+    "changes": {
+      "FaceTime": [
+        "EVS audio, for clearer calls with iPhones",
+        "Record calls",
+        "Fixes for one-way audio and video in group calls"
+      ],
+      "Chats": [
+        "Pinned conversations sit in a grid of faces above the list",
+        "New chats can start with an address that isn't a contact",
+        "Search finds partial words and jumps to each match"
+      ],
+      "Web": [
+        "The web page syncs as soon as it loads",
+        "Call cards show up on the web"
+      ],
+      "Settings": [
+        "What's New, right here"
+      ]
+    }
+  }
+]

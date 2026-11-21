@@ -154,6 +154,14 @@ pub async fn activate(os_config: &dyn OSConfig) -> Result<KeyPairNew<RsaKey>, Pu
 /// with a plist or page carrying an error string under one of a few keys, and the HTML pages put it
 /// in the title.
 fn albert_reason(body: &str) -> Option<String> {
+    // The device-services error page prints `ErrorKey: <SetFontStyle ...>KEY</SetFontStyle>`.
+    let error_key = Regex::new(r"ErrorKey:\s*(?:<[^>]*>)?\s*([A-Z0-9_]+)").unwrap();
+    if let Some(key) = error_key.captures(body).map(|c| c[1].to_string()) {
+        return Some(match key.as_str() {
+            "SIGNATURE_VERIFICATION_FAILED" => "the FairPlay certificate this build signs with is no longer accepted (SIGNATURE_VERIFICATION_FAILED)".to_string(),
+            _ => key,
+        });
+    }
     let keyed = Regex::new(r"(?s)<key>(?:ErrorMessage|ErrorDescription|ErrorTitle|Error|message|title)</key>\s*<string>([^<]+)</string>").unwrap();
     let title = Regex::new(r"(?is)<title>([^<]+)</title>").unwrap();
     keyed.captures(body).or_else(|| title.captures(body))

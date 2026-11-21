@@ -35,7 +35,7 @@ android {
         // CI passes a monotonically increasing code (the run number) so every upload to Play is
         // accepted; local builds keep 1.
         versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 1
-        versionName = (project.findProperty("versionName") as String?) ?: "1.0"
+        versionName = (project.findProperty("versionName") as String?) ?: "1.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

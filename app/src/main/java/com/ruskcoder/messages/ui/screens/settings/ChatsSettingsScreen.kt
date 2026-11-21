@@ -228,7 +228,6 @@ fun ChatsSettingsScreen(settingsRepository: SettingsRepository, chatRepository: 
                 SettingsToggle(
                     icon = Icons.Outlined.RadioButtonChecked,
                     title = "Record calls",
-                    description = "Saves every FaceTime call, as it looks on your screen, to the ${CallRecordings.ALBUM} album. The other person isn't told.",
                     checked = settings.recordCalls,
                     onCheckedChange = { v -> settingsRepository.update { it.copy(recordCalls = v) } },
                 )

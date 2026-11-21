@@ -1,5 +1,17 @@
 [
   {
+    "version": "1.1",
+    "date": "2026-11-21",
+    "changes": {
+      "Sign-in": [
+        "When Apple won't accept this build's signing certificate, the error says so plainly"
+      ],
+      "Settings": [
+        "Record calls is a plain switch, without the extra text"
+      ]
+    }
+  },
+  {
     "version": "1.0",
     "date": "2026-11-21",
     "changes": {

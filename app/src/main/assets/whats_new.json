@@ -1,5 +1,16 @@
 [
   {
+    "version": "1.2",
+    "date": "2026-11-21",
+    "changes": {
+      "Search": [
+        "Search in a chat finds matches again, starting with the messages already on screen",
+        "Advanced search shows the first few messages and loads the rest only when you tap See all",
+        "Searching a chat no longer freezes the phone"
+      ]
+    }
+  },
+  {
     "version": "1.1",
     "date": "2026-11-21",
     "changes": {

@@ -20,6 +20,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.activity.compose.BackHandler
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -133,6 +139,10 @@ private val FieldShape = RoundedCornerShape(FieldHeight / 2)
 private const val IMAGE_PREVIEW_COUNT = 8
 private const val LIST_PREVIEW_COUNT = 3
 
+/** The most matching messages "See all" lists, in one conversation and across all of them. */
+private const val ALL_SCOPED_LIMIT = 500
+private const val ALL_EVERYWHERE_LIMIT = 300
+
 /** Thumbnails per row in the image grid, matching the four-up strip the details page shows. */
 private const val GRID_COLUMNS = 4
 
@@ -202,7 +212,6 @@ fun SearchScreen(
     var activeFilter by remember { mutableStateOf<SearchFilter?>(null) }
     var recents by remember { mutableStateOf(RecentSearches.load(context)) }
     var clearDialogOpen by remember { mutableStateOf(false) }
-    var messageHits by remember { mutableStateOf<List<MessageHit>>(emptyList()) }
     var viewing by remember { mutableStateOf<ViewableMedia?>(null) }
     /**
      * The grid the open picture was tapped in, so the viewer can be swiped through the rest of it.
@@ -216,72 +225,74 @@ fun SearchScreen(
 
     val q = query.trim()
     val scoped = scopedChatId != null
+    val chatsById = remember(chats) { chats.associateBy { it.id } }
 
     // ---------------------------------------------------------------------------------------
-    // Confined to one conversation: everything comes out of the thread itself, so a picture is a
-    // real picture rather than a filename that matched a regex.
+    // Confined to one conversation: its pictures, files and links, read straight from storage
+    // rather than out of the whole thread. Decoding every message and running the link pattern over
+    // each of them, on the main thread and again on every letter typed, is what froze the phone.
     // ---------------------------------------------------------------------------------------
-    // The whole conversation rather than the window the chat screen keeps: a search confined to a
-    // chat has to reach the photo sent last year, not only the last few hundred messages.
-    val thread by remember(scopedChatId) { chatRepository.allMessagesFlow(scopedChatId.orEmpty()) }
+    val attachments by remember(scopedChatId) { chatRepository.attachmentsFlow(scopedChatId.orEmpty()) }
         .collectAsStateWithLifecycle(emptyList())
-
-    val allMedia: List<MediaHit> = remember(thread) {
-        thread.asReversed().mapNotNull { message ->
-            val attachment = (message as? Message.AttachmentMessage)?.attachment
-            when (attachment) {
-                is Attachment.Image -> MediaHit(message.id, attachment.uri, false, attachment.caption, message.time)
-                is Attachment.Video -> MediaHit(message.id, attachment.uri, true, attachment.caption, message.time)
-                else -> null
-            }
-        }.filter { it.uri.isNotBlank() }
-    }
-    val allLinks: List<ShareHit> = remember(thread) {
-        thread.asReversed().flatMap { message ->
-            val text = (message as? Message.Text)?.text ?: return@flatMap emptyList<ShareHit>()
-            LinkRef.findAll(text)
-                .map { match -> ShareHit(message.id, match.value, hostOf(match.value), formatChatTime(message.createdAt)) }
-                .toList()
-        }
-    }
-    val allDocs: List<ShareHit> = remember(thread) {
-        thread.asReversed().mapNotNull { message ->
-            val file = ((message as? Message.AttachmentMessage)?.attachment as? Attachment.File) ?: return@mapNotNull null
-            ShareHit(message.id, file.name, if (message.mine) "You" else "Them", formatChatTime(message.createdAt))
-        }
-    }
-    // Worked out once the typing settles, and off the main thread: done in composition, every
-    // letter typed went through the whole conversation before the field could show it.
-    var scopedText by remember { mutableStateOf<List<ShareHit>>(emptyList()) }
-    val scopedName = scopedChat?.name.orEmpty()
-    LaunchedEffect(thread, q, scopedName) {
-        if (q.isEmpty()) {
-            scopedText = emptyList()
-            return@LaunchedEffect
-        }
-        delay(SearchDebounceMs)
-        scopedText = withContext(Dispatchers.Default) {
-            thread.asReversed().mapNotNull { message ->
-                val text = (message as? Message.Text)?.text?.takeIf { it.contains(q, ignoreCase = true) }
-                    ?: return@mapNotNull null
-                ShareHit(message.id, text, if (message.mine) "You" else scopedName, message.time)
-            }
-        }
+    val linkMessages by remember(scopedChatId) { chatRepository.linkMessagesFlow(scopedChatId.orEmpty()) }
+        .collectAsStateWithLifecycle(emptyList())
+    var browse by remember { mutableStateOf(Browse()) }
+    LaunchedEffect(attachments, linkMessages, q) {
+        browse = withContext(Dispatchers.Default) { browseOf(attachments, linkMessages, q) }
     }
 
     // ---------------------------------------------------------------------------------------
-    // Everywhere: the stored index, which is text and therefore only ever names its media.
+    // Messages: the first few as you type, and every match only once the section is opened.
     // ---------------------------------------------------------------------------------------
-    val storeQuery = q.lowercase().ifEmpty { seedFor(activeFilter) }
+    val storeQuery = if (scoped) q else q.lowercase().ifEmpty { seedFor(activeFilter) }
+    // A filter that is about what a message holds is itself the request to see all of it.
+    val autoExpanded = !scoped && activeFilter != null && activeFilter != SearchFilter.UNREAD && activeFilter != SearchFilter.GROUPS
+    // Which search the full list was opened for; typing something else closes it again.
+    var expandedFor by rememberSaveable { mutableStateOf<String?>(null) }
+    val expandKey = "$storeQuery|$activeFilter"
+    val showAllMessages = storeQuery.isNotEmpty() && (autoExpanded || expandedFor == expandKey) &&
+        !(scoped && activeFilter != null)
+    var messagePreview by remember { mutableStateOf<List<MessageHit>>(emptyList()) }
+    var messageAll by remember { mutableStateOf<List<MessageHit>?>(null) }
     LaunchedEffect(storeQuery, scoped) {
-        if (scoped || storeQuery.isEmpty()) {
-            messageHits = emptyList()
+        if (storeQuery.isEmpty()) {
+            messagePreview = emptyList()
             return@LaunchedEffect
         }
         // Only the query the typing settles on is worth asking; a new letter cancels this wait.
         delay(SearchDebounceMs)
-        messageHits = chatRepository.searchMessages(storeQuery)
+        // One more than is shown, so the section knows whether there is anything behind "See all".
+        messagePreview = if (scopedChatId != null) {
+            chatRepository.searchInChat(scopedChatId, storeQuery, limit = LIST_PREVIEW_COUNT + 1)
+        } else {
+            chatRepository.searchMessages(storeQuery, limit = LIST_PREVIEW_COUNT + 1)
+        }
     }
+    LaunchedEffect(storeQuery, scoped, showAllMessages) {
+        messageAll = null
+        if (!showAllMessages) return@LaunchedEffect
+        messageAll = if (scopedChatId != null) {
+            chatRepository.searchInChat(scopedChatId, storeQuery, limit = ALL_SCOPED_LIMIT)
+        } else {
+            chatRepository.searchMessages(storeQuery, limit = ALL_EVERYWHERE_LIMIT)
+        }
+    }
+    BackHandler(enabled = showAllMessages && !autoExpanded) { expandedFor = null }
+
+    val scopedName = scopedChat?.name.orEmpty()
+    fun MessageHit.asShare() = ShareHit(messageId, text, if (mine) "You" else scopedName, formatChatTime(createdAt))
+    fun List<MessageHit>.asRows(): List<ResultRow> = asSequence()
+        .filter { hit -> activeFilter != SearchFilter.FROM_ME || hit.mine }
+        .distinctBy { it.messageId }
+        .mapNotNull { hit ->
+            val chat = chatsById[hit.chatId] ?: return@mapNotNull null
+            ResultRow(
+                "message-${hit.messageId}", hit.chatId, chat.name, hit.text, formatChatTime(hit.createdAt),
+                chat.color, chat.initials, chat.photoUri, messageId = hit.messageId,
+            )
+        }
+        .toList()
+
     val searchingEverywhere = !scoped && (q.isNotEmpty() || activeFilter != null)
     val chatMatches = remember(chats, q, activeFilter, searchingEverywhere) {
         if (!searchingEverywhere) emptyList()
@@ -299,17 +310,10 @@ fun SearchScreen(
             }
             .map { ResultRow("chat-${it.id}", it.id, it.name, it.preview, it.time, it.color, it.initials, it.photoUri) }
     }
-    val messageMatches = remember(messageHits, chats, activeFilter) {
-        messageHits
-            .filter { hit -> activeFilter != SearchFilter.FROM_ME || hit.mine }
-            .mapNotNull { hit ->
-                val chat = chats.find { it.id == hit.chatId } ?: return@mapNotNull null
-                ResultRow(
-                    "message-${hit.messageId}", hit.chatId, chat.name, hit.text, formatChatTime(hit.createdAt),
-                    chat.color, chat.initials, chat.photoUri, messageId = hit.messageId,
-                )
-            }
-    }
+    val previewRows = remember(messagePreview, chatsById, activeFilter) { messagePreview.asRows() }
+    val allRows = remember(messageAll, chatsById, activeFilter) { messageAll?.asRows() }
+    val scopedPreview = remember(messagePreview, scopedName) { messagePreview.distinctBy { it.messageId }.map { it.asShare() } }
+    val scopedAll = remember(messageAll, scopedName) { messageAll?.distinctBy { it.messageId }?.map { it.asShare() } }
 
     val keyboard = LocalSoftwareKeyboardController.current
     fun openChat(chatId: String, label: String, color: String, initials: String, photoUri: String?) {
@@ -321,6 +325,19 @@ fun SearchScreen(
         if (label.isEmpty()) return
         keyboard?.hide()
         recents = RecentSearches.push(context, RecentSearch("q-$label", label, null, colorFor(label), initialsFor(label)))
+    }
+
+    fun openMessageRow(item: ResultRow) {
+        val messageId = item.messageId
+        if (messageId == null) {
+            openChat(item.chatId, item.title, item.color, item.initials, item.photoUri)
+        } else {
+            recents = RecentSearches.push(
+                context,
+                RecentSearch(item.chatId, item.title, item.chatId, item.color, item.initials, item.photoUri),
+            )
+            onOpenMessage(item.chatId, messageId)
+        }
     }
 
     fun shows(filter: SearchFilter) = activeFilter == null || activeFilter == filter
@@ -369,7 +386,45 @@ fun SearchScreen(
             // The keyboard is up for most of this screen's life, so the results give way to it
             // rather than scrolling underneath it. `consumeWindowInsets` is what stops `imePadding`
             // from counting the navigation bar a second time on top of the scaffold's own padding.
-            Column(
+            if (showAllMessages) {
+                // Every match, in a lazy list: only the rows on screen are ever built, so a search
+                // that matches thousands of messages scrolls like one that matches ten.
+                LazyColumn(
+                    modifier = Modifier
+                        .padding(padding)
+                        .consumeWindowInsets(padding)
+                        .fillMaxSize()
+                        .imePadding(),
+                    contentPadding = PaddingValues(bottom = 48.dp),
+                ) {
+                    item(key = "header") {
+                        Section(
+                            "Messages",
+                            (if (scoped) scopedAll else allRows)?.size ?: 0,
+                            seeAll = if (autoExpanded) null else ({ expandedFor = null }),
+                            actionLabel = "Show less",
+                        )
+                    }
+                    val rows = if (scoped) scopedAll else allRows
+                    when {
+                        rows == null -> item(key = "loading") {
+                            Box(modifier = Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator()
+                            }
+                        }
+                        rows.isEmpty() -> item(key = "empty") { EmptySection("No matching messages") }
+                        scopedChatId != null -> items(scopedAll.orEmpty(), key = { it.messageId }) { hit ->
+                            TextResultRow(hit) { onOpenMessage(scopedChatId, hit.messageId) }
+                        }
+                        else -> itemsIndexed(allRows.orEmpty(), key = { _, item -> item.id }) { index, item ->
+                            MessageResultItem(item) { openMessageRow(item) }
+                            if (index < allRows.orEmpty().lastIndex) {
+                                HorizontalDivider(modifier = Modifier.padding(start = 72.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                            }
+                        }
+                    }
+                }
+            } else Column(
                 modifier = Modifier
                     .padding(padding)
                     .consumeWindowInsets(padding)
@@ -379,18 +434,21 @@ fun SearchScreen(
                     .padding(bottom = 48.dp),
             ) {
                 if (scoped) {
-                    val media = allMedia.filter { hit -> q.isEmpty() || hit.caption?.contains(q, ignoreCase = true) == true }
-                    val images = media.filterNot { it.video }
-                    val videos = media.filter { it.video }
-                    val links = allLinks.filter { hit -> q.isEmpty() || hit.headline.contains(q, ignoreCase = true) }
-                    val docs = allDocs.filter { hit -> q.isEmpty() || hit.headline.contains(q, ignoreCase = true) }
+                    val images = browse.images
+                    val videos = browse.videos
+                    val links = browse.links
+                    val docs = browse.docs
 
                     if (q.isNotEmpty() && activeFilter == null) {
-                        Section("Messages", scopedText.size, seeAll = null)
-                        if (scopedText.isEmpty()) {
+                        Section(
+                            "Messages",
+                            scopedPreview.size.coerceAtMost(LIST_PREVIEW_COUNT),
+                            seeAll = if (scopedPreview.size > LIST_PREVIEW_COUNT) ({ expandedFor = expandKey }) else null,
+                        )
+                        if (scopedPreview.isEmpty()) {
                             EmptySection("No matching messages")
                         } else {
-                            scopedText.forEach { hit ->
+                            scopedPreview.take(LIST_PREVIEW_COUNT).forEach { hit ->
                                 TextResultRow(hit) { onOpenMessage(scopedChatId, hit.messageId) }
                             }
                         }
@@ -513,40 +571,18 @@ fun SearchScreen(
                         }
                     }
 
-                    Section("Messages", messageMatches.size, seeAll = null)
-                    if (messageMatches.isEmpty()) {
+                    val shownRows = previewRows.take(LIST_PREVIEW_COUNT)
+                    Section(
+                        "Messages",
+                        shownRows.size,
+                        seeAll = if (messagePreview.size > LIST_PREVIEW_COUNT) ({ expandedFor = expandKey }) else null,
+                    )
+                    if (shownRows.isEmpty()) {
                         EmptySection("No matching messages")
                     } else {
-                        messageMatches.forEachIndexed { index, item ->
-                            ListItem(
-                                headlineContent = { Text(item.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                supportingContent = { Text(item.subtitle, maxLines = 2, overflow = TextOverflow.Ellipsis) },
-                                leadingContent = {
-                                    Avatar(
-                                        initials = item.initials,
-                                        color = item.color.toComposeColor(),
-                                        size = 40.dp,
-                                        photoUri = item.photoUri,
-                                    )
-                                },
-                                trailingContent = item.time?.let { time ->
-                                    { Text(time, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                                },
-                                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                                modifier = Modifier.clickable {
-                                    val messageId = item.messageId
-                                    if (messageId == null) {
-                                        openChat(item.chatId, item.title, item.color, item.initials, item.photoUri)
-                                    } else {
-                                        recents = RecentSearches.push(
-                                            context,
-                                            RecentSearch(item.chatId, item.title, item.chatId, item.color, item.initials, item.photoUri),
-                                        )
-                                        onOpenMessage(item.chatId, messageId)
-                                    }
-                                },
-                            )
-                            if (index < messageMatches.lastIndex) {
+                        shownRows.forEachIndexed { index, item ->
+                            MessageResultItem(item) { openMessageRow(item) }
+                            if (index < shownRows.lastIndex) {
                                 HorizontalDivider(modifier = Modifier.padding(start = 72.dp), color = MaterialTheme.colorScheme.outlineVariant)
                             }
                         }
@@ -665,9 +701,61 @@ private fun SearchField(
     }
 }
 
+/** One message hit from any conversation: whose chat, the text, and when. */
+@Composable
+private fun MessageResultItem(item: ResultRow, onClick: () -> Unit) {
+    ListItem(
+        headlineContent = { Text(item.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        supportingContent = { Text(item.subtitle, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+        leadingContent = {
+            Avatar(
+                initials = item.initials,
+                color = item.color.toComposeColor(),
+                size = 40.dp,
+                photoUri = item.photoUri,
+            )
+        },
+        trailingContent = item.time?.let { time ->
+            { Text(time, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        },
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+        modifier = Modifier.clickable(onClick = onClick),
+    )
+}
+
+/** What a conversation holds, sorted into the sections the confined search shows. */
+private data class Browse(
+    val images: List<MediaHit> = emptyList(),
+    val videos: List<MediaHit> = emptyList(),
+    val links: List<ShareHit> = emptyList(),
+    val docs: List<ShareHit> = emptyList(),
+)
+
+/** Sorts a conversation's attachments and link-bearing texts into [Browse], narrowed to [q]. Off the main thread. */
+private fun browseOf(attachments: List<Message>, linkMessages: List<MessageHit>, q: String): Browse {
+    val newest = attachments.asReversed()
+    val media = newest.mapNotNull { message ->
+        when (val attachment = (message as? Message.AttachmentMessage)?.attachment) {
+            is Attachment.Image -> MediaHit(message.id, attachment.uri, false, attachment.caption, message.time)
+            is Attachment.Video -> MediaHit(message.id, attachment.uri, true, attachment.caption, message.time)
+            else -> null
+        }
+    }.filter { it.uri.isNotBlank() && (q.isEmpty() || it.caption?.contains(q, ignoreCase = true) == true) }
+    val links = linkMessages.flatMap { hit ->
+        LinkRef.findAll(hit.text)
+            .map { match -> ShareHit(hit.messageId, match.value, hostOf(match.value), formatChatTime(hit.createdAt)) }
+            .toList()
+    }.filter { q.isEmpty() || it.headline.contains(q, ignoreCase = true) }
+    val docs = newest.mapNotNull { message ->
+        val file = ((message as? Message.AttachmentMessage)?.attachment as? Attachment.File) ?: return@mapNotNull null
+        ShareHit(message.id, file.name, if (message.mine) "You" else "Them", formatChatTime(message.createdAt))
+    }.filter { q.isEmpty() || it.headline.contains(q, ignoreCase = true) }
+    return Browse(media.filterNot { it.video }, media.filter { it.video }, links, docs)
+}
+
 /** A section's title, how much is in it, and the way to the rest of it. */
 @Composable
-private fun Section(title: String, count: Int, seeAll: (() -> Unit)?) {
+private fun Section(title: String, count: Int, seeAll: (() -> Unit)?, actionLabel: String = "See all") {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.fillMaxWidth().padding(start = SectionInset, end = 8.dp, top = 20.dp, bottom = 8.dp),
@@ -687,7 +775,7 @@ private fun Section(title: String, count: Int, seeAll: (() -> Unit)?) {
             )
         }
         if (seeAll != null) {
-            TextButton(onClick = seeAll) { Text("See all") }
+            TextButton(onClick = seeAll) { Text(actionLabel) }
         }
     }
 }

@@ -12,7 +12,13 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import com.ruskcoder.messages.data.repository.ChatRepository
 import com.ruskcoder.messages.ui.components.MessageThreadState
+import android.util.Log
+import com.ruskcoder.messages.data.model.Message
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.collectLatest
 
 /**
@@ -72,9 +78,32 @@ fun rememberInChatSearch(
             }
             // A query is typed a letter at a time; only the one the typing settles on is worth asking.
             delay(SearchDebounceMs)
-            state.hits = chatRepository.searchInChat(chatId, needle).map { it.messageId }
+            // What is already on screen answers at once, so the count never sits at 0/0 while the
+            // index is asked — and still answers if the index comes back empty or never comes back.
+            val loaded = withContext(Dispatchers.Default) {
+                chatRepository.threadFlow(chatId).value.asReversed()
+                    .filter { (it as? Message.Text)?.text?.contains(needle, ignoreCase = true) == true }
+                    .map { it.id }
+            }
+            state.hits = loaded
             // Changing the query starts over at the newest hit.
             state.index = 0
+            val stored = try {
+                withTimeoutOrNull(StoreTimeoutMs) { chatRepository.searchInChat(chatId, needle).map { it.messageId } }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("Search", "in-chat search failed", e)
+                null
+            }
+            if (stored == null) Log.w("Search", "in-chat search gave no answer; showing the ${loaded.size} loaded matches")
+            // The whole conversation, with anything loaded that the store has not caught up on yet.
+            val all = stored.orEmpty() + loaded.filterNot { it in stored.orEmpty().toSet() }
+            if (all != loaded) {
+                val looking = state.currentHitId
+                state.hits = all
+                state.index = all.indexOf(looking).coerceAtLeast(0)
+            }
         }
     }
 
@@ -94,6 +123,9 @@ fun rememberInChatSearch(
 
 /** How long find-in-chat waits for the typing to settle before asking the index. */
 private const val SearchDebounceMs = 300L
+
+/** How long find-in-chat waits on the whole-conversation lookup before settling for what is loaded. */
+private const val StoreTimeoutMs = 5_000L
 
 /** How many frames a jump waits for a freshly loaded message to reach the list's layout. */
 private const val ScrollWaitFrames = 30

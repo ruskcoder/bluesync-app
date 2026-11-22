@@ -501,6 +501,19 @@ interface MessageDao {
     )
     suspend fun searchFtsInChat(chatId: String, match: String, limit: Int): List<MessageSearchRow>
 
+    /**
+     * A conversation's texts that could hold a link, newest first — what search's Links section
+     * picks the links out of. Narrowed in SQL so the page never decodes the whole thread for it.
+     */
+    @Query(
+        """
+        SELECT id, chat_id, body, created_at, mine FROM messages
+        WHERE chat_id = :chatId AND kind = 'text' AND body LIKE '%http%'
+        ORDER BY created_at DESC
+        """,
+    )
+    fun observeLinkMessagesInChat(chatId: String): Flow<List<MessageSearchRow>>
+
     /** The substring fallback for one conversation. */
     @Query(
         """

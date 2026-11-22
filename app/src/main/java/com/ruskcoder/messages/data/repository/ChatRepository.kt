@@ -1820,8 +1820,20 @@ class ChatRepository(
         val match = SearchQuery.ftsMatch(needle)
         val indexed = match?.let { ftsOrEmpty { messageDao.searchFtsInChat(chatId, it, limit) } }.orEmpty()
         val rows = indexed.ifEmpty { messageDao.searchInChat(chatId, likePattern(needle), limit) }
+        // Counts only, never the query: exported logs are meant to be safe to share.
+        android.util.Log.i(SearchTag, "in-chat search: ${needle.length} chars, index ${indexed.size}, total ${rows.size}")
         return rows.map { MessageHit(it.id, it.chatId, it.body, it.createdAt, it.mine) }
     }
+
+    /** A conversation's texts with a link in them, newest first — see [MessageDao.observeLinkMessagesInChat]. */
+    fun linkMessagesFlow(chatId: String): Flow<List<MessageHit>> =
+        if (chatId.isBlank()) {
+            flowOf(emptyList())
+        } else {
+            messageDao.observeLinkMessagesInChat(chatId)
+                .map { rows -> rows.map { MessageHit(it.id, it.chatId, it.body, it.createdAt, it.mine) } }
+                .flowOn(Dispatchers.Default)
+        }
 
     /**
      * Takes back the stickers [sender] laid on [targetGuid].
@@ -1921,6 +1933,7 @@ class ChatRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            android.util.Log.w(SearchTag, "full-text lookup failed, falling back to a scan", e)
             emptyList()
         }
 
@@ -2037,3 +2050,6 @@ private const val EnsureLoadedTimeoutMs = 4_000L
 
 /** The longest a background warm-up will wait for a conversation that may simply be empty. */
 private const val PrefetchTimeoutMs = 8_000L
+
+/** Logcat tag for search, so an exported log shows where a search that found nothing went empty. */
+private const val SearchTag = "Search"

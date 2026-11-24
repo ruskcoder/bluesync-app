@@ -54,14 +54,12 @@ const FAIRPLAY_KEYS: &[(&'static [u8], &'static [u8])] = &[
     include_cert!("4056631661436364584235346952208"),
 ];
 
-fn fairplay_sign(data: &[u8]) -> Result<(&'static [u8], Vec<u8>), PushError> {
-    let (cert, key) = FAIRPLAY_KEYS.choose(&mut thread_rng()).expect("no keys!");
-
-    let key = PKey::private_key_from_der(&key)?;
+fn fairplay_sign(key: &[u8], data: &[u8]) -> Result<Vec<u8>, PushError> {
+    let key = PKey::private_key_from_der(key)?;
 
     let mut signer = Signer::new(MessageDigest::sha1(), &key)?;
     signer.set_rsa_padding(Padding::PKCS1)?;
-    Ok((*cert, signer.sign_oneshot_to_vec(data)?))
+    Ok(signer.sign_oneshot_to_vec(data)?)
 }
 
 pub async fn activate(os_config: &dyn OSConfig) -> Result<KeyPairNew<RsaKey>, PushError> {
@@ -105,49 +103,75 @@ pub async fn activate(os_config: &dyn OSConfig) -> Result<KeyPairNew<RsaKey>, Pu
     let activation = os_config.build_activation_info(csr.into_bytes());
     let activation_bytes = plist_to_buf(&activation)?;
 
-    let (fair_play_cert_chain, fair_play_signature) = fairplay_sign(&activation_bytes)?;
-    
-    let request = ActivationRequest {
-        activation_info_complete: true,
-        activation_info_xml: activation_bytes.into(),
-        fair_play_cert_chain: fair_play_cert_chain.to_vec().into(),
-        fair_play_signature: fair_play_signature.into(),
-    };
-
     #[derive(Serialize)]
     #[serde(rename_all = "kebab-case")]
     struct FormBody {
         activation_info: String,
     }
 
-    let response = REQWEST
-        .post(format!("https://albert.apple.com/deviceservices/deviceActivation?device={}", os_config.get_activation_device()))
-        .header("User-Agent", os_config.get_normal_ua("ApplePushService/4.0"))
-        .form(&FormBody { activation_info: plist_to_string(&request)? })
-        .send().await?;
-    let status = response.status();
-    let request = response.text().await?;
+    // Apple keeps only some of the embedded FairPlay certs live at a time and revokes the rest; a
+    // revoked one is refused with SIGNATURE_VERIFICATION_FAILED. Signing with a single random cert
+    // therefore makes sign-in fail at random whenever it draws a revoked one, while other attempts
+    // (and other accounts) that draw a live cert succeed. Try each cert, in random order, until
+    // Apple accepts one; only give up once every cert has been refused, or a refusal is not about
+    // the signature (a bad device identity, a rate limit), which another cert would not fix.
+    let mut order: Vec<usize> = (0..FAIRPLAY_KEYS.len()).collect();
+    order.shuffle(&mut thread_rng());
 
-    // A rejected activation still comes back as a page, just without a certificate in it. Log what
-    // Apple said and carry its reason in the error, or every rejection reads the same.
-    let rejected = |why: &str| {
-        log::error!("albert activation {why} (HTTP {status}): {request}");
-        PushError::AlbertCertParseError(albert_reason(&request).unwrap_or_else(|| format!("HTTP {status}, {why}")))
-    };
+    let mut last_err: Option<PushError> = None;
+    for idx in order {
+        let (fair_play_cert_chain, fair_play_key) = FAIRPLAY_KEYS[idx];
 
-    let protocol = Regex::new(r"(?s)<Protocol>(.*?)</Protocol>").unwrap();
-    let Some(captures) = protocol.captures(&request) else { return Err(rejected("returned no Protocol")) };
+        let fair_play_signature = fairplay_sign(fair_play_key, &activation_bytes)?;
 
-    let parsed: Value = plist::from_bytes(captures[1].trim().as_bytes())?;
+        let request = ActivationRequest {
+            activation_info_complete: true,
+            activation_info_xml: activation_bytes.clone().into(),
+            fair_play_cert_chain: fair_play_cert_chain.to_vec().into(),
+            fair_play_signature: fair_play_signature.into(),
+        };
 
-    let Some(certificate) = get_nested_value(&parsed, &["device-activation", "activation-record", "DeviceCertificate"]).and_then(|v| v.as_data()) else {
-        return Err(rejected("returned no DeviceCertificate"))
-    };
+        let response = REQWEST
+            .post(format!("https://albert.apple.com/deviceservices/deviceActivation?device={}", os_config.get_activation_device()))
+            .header("User-Agent", os_config.get_normal_ua("ApplePushService/4.0"))
+            .form(&FormBody { activation_info: plist_to_string(&request)? })
+            .send().await?;
+        let status = response.status();
+        let body = response.text().await?;
 
-    Ok(KeyPairNew {
-        cert: X509::from_pem(certificate)?.to_der()?,
-        private: key
-    })
+        // A rejected activation still comes back as a page, just without a certificate in it. Log
+        // what Apple said and carry its reason in the error, or every rejection reads the same.
+        let rejected = |why: &str| {
+            log::error!("albert activation {why} (HTTP {status}): {body}");
+            PushError::AlbertCertParseError(albert_reason(&body).unwrap_or_else(|| format!("HTTP {status}, {why}")))
+        };
+
+        let protocol = Regex::new(r"(?s)<Protocol>(.*?)</Protocol>").unwrap();
+        let Some(captures) = protocol.captures(&body) else {
+            return Err(rejected("returned no Protocol"))
+        };
+
+        let parsed: Value = plist::from_bytes(captures[1].trim().as_bytes())?;
+
+        let Some(certificate) = get_nested_value(&parsed, &["device-activation", "activation-record", "DeviceCertificate"]).and_then(|v| v.as_data()) else {
+            let err = rejected("returned no DeviceCertificate");
+            // Only another cert can fix a signature rejection; anything else fails the same way
+            // with every cert, so there is no point burning through the rest of the set.
+            let signature_rejection = matches!(&err, PushError::AlbertCertParseError(reason) if reason.contains("SIGNATURE_VERIFICATION_FAILED"));
+            last_err = Some(err);
+            if signature_rejection {
+                continue;
+            }
+            break;
+        };
+
+        return Ok(KeyPairNew {
+            cert: X509::from_pem(certificate)?.to_der()?,
+            private: key
+        });
+    }
+
+    Err(last_err.unwrap_or_else(|| PushError::AlbertCertParseError("no FairPlay certs available".to_string())))
 }
 
 /// The human-readable reason in a rejected activation, if Apple gave one. Albert answers a refusal

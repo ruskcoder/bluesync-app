@@ -110,6 +110,7 @@ class AppContainer(context: Context) {
         messageDao = database.messageDao(),
         settingsRepository = settingsRepository,
         scope = applicationScope,
+        drafts = com.ruskcoder.messages.data.repository.DraftStore(context),
     )
     val contactsRepository = ContactsRepository(context)
 
@@ -221,6 +222,16 @@ class AppContainer(context: Context) {
     }
 
     val imessageSyncer: IMessageSyncer by syncerDelegate
+
+    /** Writes conversations out as transcripts — see [com.ruskcoder.messages.data.backup.TranscriptExporter]. */
+    val transcriptExporter: com.ruskcoder.messages.data.backup.TranscriptExporter by lazy {
+        com.ruskcoder.messages.data.backup.TranscriptExporter(context.applicationContext, chatRepository, imessageDownloads, applicationScope)
+    }
+
+    /** Reads the account's message history back out of iCloud — see [ICloudSync]. */
+    val icloudSync: com.ruskcoder.messages.imessage.ICloudSync by lazy {
+        com.ruskcoder.messages.imessage.ICloudSync(context.applicationContext, imessageService, imessageSyncer, applicationScope)
+    }
 
     /**
      * How the connection to Apple is doing — see [ConnectionMonitor].

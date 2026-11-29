@@ -1,5 +1,25 @@
 [
   {
+    "version": "1.4",
+    "date": "2026-11-29",
+    "changes": {
+      "iCloud": [
+        "New iMessage sync page in Settings: verify with your Apple Account, then fetch your message history from iCloud",
+        "Older messages come in quietly, without notifications or unread counts, and their attachments download a few at a time"
+      ],
+      "Chats": [
+        "What you leave typed in a chat is kept as a draft and shows in the list as Draft",
+        "Export a chat's transcript from its settings, or every chat at once from Settings"
+      ],
+      "FaceTime": [
+        "Group calls always show the grid of everyone, even audio only"
+      ],
+      "Messages": [
+        "Tapback badges no longer show a thin coloured edge outside their ring"
+      ]
+    }
+  },
+  {
     "version": "1.3",
     "date": "2026-11-29",
     "changes": {

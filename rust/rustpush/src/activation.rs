@@ -109,12 +109,17 @@ pub async fn activate(os_config: &dyn OSConfig) -> Result<KeyPairNew<RsaKey>, Pu
         activation_info: String,
     }
 
-    // Apple keeps only some of the embedded FairPlay certs live at a time and revokes the rest; a
-    // revoked one is refused with SIGNATURE_VERIFICATION_FAILED. Signing with a single random cert
-    // therefore makes sign-in fail at random whenever it draws a revoked one, while other attempts
-    // (and other accounts) that draw a live cert succeed. Try each cert, in random order, until
-    // Apple accepts one; only give up once every cert has been refused, or a refusal is not about
-    // the signature (a bad device identity, a rate limit), which another cert would not fix.
+    // Note on cert expiry: do NOT gate on it. The embedded chain is expired by the calendar — the
+    // leaf lapsed Oct 2024 and the "Apple iPhone Device CA" above it back in 2014 — yet activation
+    // worked for years, so albert does not check the chain's notAfter at all. Expiry is a red herring
+    // here; what kills a cert is Apple refusing its identity server-side (SIGNATURE_VERIFICATION_FAILED).
+
+    // Apple keeps only some of the certs accepted at a time and burns the rest; a dead one is refused
+    // with SIGNATURE_VERIFICATION_FAILED. Signing with a single random cert therefore makes sign-in
+    // fail at random whenever it draws a dead one, while other attempts (and other accounts) that draw
+    // a good cert succeed. Try each cert, in random order, until Apple accepts one; only give up once
+    // every one has been refused, or a refusal is not about the signature (a bad device identity, a
+    // rate limit), which another cert would not fix.
     let mut order: Vec<usize> = (0..FAIRPLAY_KEYS.len()).collect();
     order.shuffle(&mut thread_rng());
 
@@ -171,7 +176,18 @@ pub async fn activate(os_config: &dyn OSConfig) -> Result<KeyPairNew<RsaKey>, Pu
         });
     }
 
-    Err(last_err.unwrap_or_else(|| PushError::AlbertCertParseError("no FairPlay certs available".to_string())))
+    // Every cert was refused. If that was a signature rejection, the whole embedded set is dead —
+    // Apple has burned these identities — so point the maintainer at replacing the certs, not at the
+    // code or the activation payload, which are not the problem.
+    let err = last_err.unwrap_or_else(|| PushError::AlbertCertParseError("no FairPlay certs available".to_string()));
+    match err {
+        PushError::AlbertCertParseError(reason) if reason.contains("SIGNATURE_VERIFICATION_FAILED") =>
+            Err(PushError::AlbertCertParseError(format!(
+                "{reason} — every embedded FairPlay cert was refused, so Apple no longer accepts this \
+                 set (it has been revoked/blocked, not expired). Replace certs/fairplay with a current one"
+            ))),
+        err => Err(err),
+    }
 }
 
 /// The human-readable reason in a rejected activation, if Apple gave one. Albert answers a refusal

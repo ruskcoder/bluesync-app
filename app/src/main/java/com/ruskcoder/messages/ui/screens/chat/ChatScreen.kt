@@ -689,7 +689,17 @@ fun ChatScreen(
     /** The handle of whoever is writing in this conversation, or null. */
     val typingSenders = typingByChatState[chatId].orEmpty()
 
-    var composerText by rememberSaveable { mutableStateOf("") }
+    var composerText by rememberSaveable { mutableStateOf(chatRepository.drafts.get(chatId)) }
+    // The send bar's text is kept as this conversation's draft, so leaving the page — or the app
+    // being killed behind it — brings it back on the next open, and the list can say it is there.
+    // Written shortly after typing settles, and once more on the way out so nothing is lost.
+    LaunchedEffect(chatId, composerText) {
+        kotlinx.coroutines.delay(400)
+        chatRepository.drafts.set(chatId, composerText)
+    }
+    DisposableEffect(chatId) {
+        onDispose { chatRepository.drafts.set(chatId, composerText) }
+    }
 
     /**
      * What the draft is wearing, character by character — see [RichDraft].

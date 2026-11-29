@@ -2,9 +2,8 @@
 
 An Android messaging app, written in Kotlin and Jetpack Compose, that works for iMessage.
 
-The protocol work is [rustpush](https://github.com/OpenBubbles/rustpush), the Rust implementation
-behind OpenBubbles. BlueSync re-hosts it behind a UniFFI surface (`rust/imessage-core`) and builds a
-native Compose client on top: conversations, replies, tapbacks, edits, unsends, typing indicators,
+The protocol runs in a Rust core behind a UniFFI surface (`rust/imessage-core`), with a native
+Compose client on top: conversations, replies, tapbacks, edits, unsends, typing indicators,
 receipts, groups, attachments, and iMessage games through an OpenPigeon extension host.
 
 This is an independent project. It is not affiliated with, endorsed by, or supported by Apple, and
@@ -14,7 +13,7 @@ it can stop working whenever Apple changes its services.
 
 Apple only registers a client that presents validation data derived from genuine Apple hardware.
 The component that computes that data on the phone, from a Mac's identifiers scanned once, is
-**closed source and not in this repository**. `rust/rustpush/open-absinthe` is its public interface
+**closed source and not in this repository**. `open-absinthe` under `rust/` is its public interface
 with a stub behind it.
 
 A build made from these sources therefore compiles, runs, and does everything else, but cannot
@@ -53,15 +52,13 @@ under `rust/`, rebuild it explicitly:
 | --- | --- |
 | `app/` | The Android app. |
 | `rust/imessage-core/` | The UniFFI layer the app calls into. |
-| `rust/rustpush/` | Vendored rustpush. |
-| `rust/rustpush/open-absinthe/` | The validation interface, stubbed. |
+| `rust/` | The Rust protocol core, including `open-absinthe`, the validation interface, stubbed. |
 | `docs/` | Setup guide and the implementation plan. |
 
 ## Credits
 
 BlueSync stands on the work of the [BlueBubbles](https://bluebubbles.app) team and community, whose
 tooling makes iMessage on Android possible, including the desktop Mac app used to link BlueSync.
-Thanks also to [OpenBubbles](https://openbubbles.app) and rustpush for the protocol implementation.
 
 ## Contributing
 
@@ -73,7 +70,6 @@ git config core.hooksPath .githooks
 
 ## License
 
-BlueSync links rustpush, which is licensed under the Server Side Public License v1, so this
-repository is distributed under the same license: see [LICENSE](LICENSE). Third-party components
-keep their own terms; see [NOTICE.md](NOTICE.md), `rust/rustpush/LICENSE`, and
-`rust/vendor/unicorn-engine-sys/COPYING`.
+This repository is distributed under the Server Side Public License v1: see [LICENSE](LICENSE).
+Third-party components keep their own terms; see [NOTICE.md](NOTICE.md) and the license files
+under `rust/`.

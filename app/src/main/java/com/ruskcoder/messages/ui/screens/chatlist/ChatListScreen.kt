@@ -55,7 +55,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -120,6 +124,7 @@ fun ChatListScreen(
     val chats by chatRepository.chats.collectAsStateWithLifecycle()
     val ready by chatRepository.ready.collectAsStateWithLifecycle()
     val typing by typingByChat.collectAsStateWithLifecycle()
+    val drafts by chatRepository.drafts.drafts.collectAsStateWithLifecycle()
     val health by (connection ?: NoConnection).collectAsStateWithLifecycle()
 
     // Only once a problem has lasted a moment. Every launch connects from nothing, and a banner that
@@ -294,6 +299,7 @@ fun ChatListScreen(
                             chat = chat,
                             // The row has one line to say it in, so it names whoever started.
                             typingSender = typing[chat.id]?.firstOrNull(),
+                            draft = drafts[chat.id],
                             // A muted group is exactly where a mention has to be surfaced: the badge is
                             // otherwise the only signal, and muting takes it away.
                             mentionsMe = chat.unread > 0 && chat.last?.mine == false &&
@@ -366,6 +372,8 @@ private fun EmptyState(topInset: Dp) {
 private fun ChatRow(
     chat: Chat,
     typingSender: String?,
+    /** What was left typed in this conversation's send bar, shown in place of the last message. */
+    draft: String?,
     mentionsMe: Boolean,
     /** The page's own colour, painted behind the inset row. See below for why the row cannot guess it. */
     containerColor: Color,
@@ -419,6 +427,20 @@ private fun ChatRow(
                         typingLabel(typingSender, chat.members, chat.group),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.secondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    return@Column
+                }
+                if (!draft.isNullOrBlank()) {
+                    Text(
+                        buildAnnotatedString {
+                            withStyle(SpanStyle(color = MaterialTheme.colorScheme.error)) { append("Draft: ") }
+                            withStyle(SpanStyle(color = Color.Gray, fontStyle = FontStyle.Italic)) {
+                                append(draft.replace('\n', ' ').trim())
+                            }
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )

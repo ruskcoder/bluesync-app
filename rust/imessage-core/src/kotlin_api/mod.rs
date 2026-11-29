@@ -11,6 +11,7 @@
 //! the app can store and render as-is.
 
 mod backup;
+mod cloud;
 mod facetime;
 mod findmy;
 mod hardware;
@@ -18,6 +19,7 @@ mod messaging;
 mod session;
 
 pub use backup::*;
+pub use cloud::*;
 pub use facetime::*;
 pub use findmy::*;
 pub use hardware::*;

@@ -189,6 +189,19 @@ interface ChatDao {
     )
     suspend fun bumpAfterMessage(id: String, preview: String, updatedAt: Long, unreadDelta: Int)
 
+    /**
+     * [bumpAfterMessage] for a message out of the past: it only moves the conversation when it is
+     * newer than what the list already shows, and never counts as unread. History is read newest
+     * first, so without the guard each older message would push the preview further back in time.
+     */
+    @Query(
+        """
+        UPDATE chats SET preview = :preview, updated_at = :updatedAt
+        WHERE id = :id AND (updated_at <= :updatedAt OR preview = '')
+        """,
+    )
+    suspend fun bumpIfNewer(id: String, preview: String, updatedAt: Long)
+
     @Query("UPDATE chats SET archived = :archived WHERE id = :id")
     suspend fun setArchived(id: String, archived: Boolean)
 

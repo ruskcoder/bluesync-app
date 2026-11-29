@@ -426,6 +426,11 @@ fun MessagesNavGraph(container: AppContainer, navController: NavHostController =
                     onBack = navController::popBackStack,
                     onOpenEntry = { entry -> navController.navigate(Routes.whatsNewEntry(entry.key)) },
                 )
+                "icloud" -> com.ruskcoder.messages.ui.screens.settings.ICloudSyncScreen(
+                    imessageService = container.imessageService,
+                    icloudSync = container.icloudSync,
+                    onBack = navController::popBackStack,
+                )
                 "findmy" -> com.ruskcoder.messages.ui.screens.settings.FindMyScreen(
                     imessageService = container.imessageService,
                     contactsRepository = container.contactsRepository,

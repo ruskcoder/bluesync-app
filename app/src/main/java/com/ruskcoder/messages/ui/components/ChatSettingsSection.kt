@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Block
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.DoneAll
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.NotificationsNone
@@ -87,6 +88,7 @@ fun ChatSettingsSection(
     val context = LocalContext.current
     var snoozeOpen by remember { mutableStateOf(false) }
     var blockOpen by remember { mutableStateOf(false) }
+    var exportOpen by remember { mutableStateOf(false) }
     var fetchingWallpaper by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
@@ -196,6 +198,11 @@ fun ChatSettingsSection(
             },
             onClick = { chatRepository.setTypingIndicators(chat.id, !typingOn) },
         )
+        ChatOption(
+            icon = Icons.Outlined.Description,
+            title = "Export transcript",
+            onClick = { exportOpen = true },
+        )
         if (showBlock) {
             ChatOption(
                 icon = Icons.Outlined.Block,
@@ -204,6 +211,16 @@ fun ChatSettingsSection(
                 onClick = { blockOpen = true },
             )
         }
+    }
+
+    if (exportOpen) {
+        TranscriptExportDialog(
+            exporter = (context.applicationContext as MessagesApp).container.transcriptExporter,
+            chatIds = listOf(chat.id),
+            title = "Export transcript",
+            fileStem = chat.name.replace(Regex("[\\\\/:*?\"<>|]"), "_").ifBlank { "Chat" },
+            onDismiss = { exportOpen = false },
+        )
     }
 
     if (snoozeOpen) {

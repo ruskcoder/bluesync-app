@@ -66,7 +66,10 @@ data class CallUiState(
     val incoming: Boolean = false,
     /** You ended it, by declining or hanging up, rather than the far end or the network. */
     val endedByMe: Boolean = false,
-)
+) {
+    /** A call with a group conversation, however many of it have joined. */
+    val isGroup: Boolean get() = handles.size > 1 || members.isNotEmpty() || participants.size > 1
+}
 
 /**
  * The one FaceTime call the app can be in, and everything wired to it.

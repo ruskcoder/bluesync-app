@@ -20,6 +20,8 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -899,6 +901,32 @@ private fun List<ReactionSummary>.settleKey(): String = joinToString { "${it.emo
 /** The same key for a whole message, for the row that has to make room on the badge's clock. */
 internal fun Message.reactionSettleKey(): String = reactions().orEmpty().settleKey()
 
+/**
+ * A badge's fill inside a page-coloured ring, drawn as two solid shapes: the ring's full outline
+ * first, then the fill inset by [ring] on top of it.
+ *
+ * Not `background(fill)` with a `border` stroked over it. That lays the fill all the way to the
+ * edge and covers it with the ring, but the fill's anti-aliased rim reaches a fraction of a pixel
+ * past the stroke's, so a hairline of the fill colour showed outside the ring. Here nothing but
+ * the ring touches the outer edge.
+ */
+private fun Modifier.ringedFill(
+    fill: Color,
+    ringColor: Color,
+    ring: Dp,
+    outer: androidx.compose.ui.graphics.Shape,
+    inner: androidx.compose.ui.graphics.Shape,
+): Modifier = drawBehind {
+    drawOutline(outer.createOutline(size, layoutDirection, this), ringColor)
+    val inset = ring.toPx()
+    val innerSize = Size((size.width - 2 * inset).coerceAtLeast(0f), (size.height - 2 * inset).coerceAtLeast(0f))
+    translate(inset, inset) {
+        drawOutline(inner.createOutline(innerSize, layoutDirection, this), fill)
+    }
+}
+
+private val ReactionRing = 2.dp
+
 @Composable
 private fun ReactionsPill(
     reactions: List<ReactionSummary>,
@@ -919,8 +947,13 @@ private fun ReactionsPill(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .clip(RoundedCornerShape(12.dp))
-                .background(if (minePill) MaterialTheme.colorScheme.primaryContainer else fill)
-                .border(2.dp, MaterialTheme.colorScheme.background, RoundedCornerShape(12.dp))
+                .ringedFill(
+                    fill = if (minePill) MaterialTheme.colorScheme.primaryContainer else fill,
+                    ringColor = MaterialTheme.colorScheme.background,
+                    ring = ReactionRing,
+                    outer = RoundedCornerShape(12.dp),
+                    inner = RoundedCornerShape(12.dp - ReactionRing),
+                )
                 .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
                 .padding(horizontal = 5.dp, vertical = 1.dp),
         ) {
@@ -985,7 +1018,7 @@ private fun AppleTapback(
                 .then(if (onPhoto) Modifier.wallpaperGlass(tapbackGlass, tapbackShape, shade = TapbackGlassShade) else Modifier)
                 .clip(tapbackShape)
                 .then(
-                    if (onPhoto) Modifier else Modifier.background(tapbackColors.background).border(2.dp, tapbackBorder, tapbackShape),
+                    if (onPhoto) Modifier else Modifier.ringedFill(tapbackColors.background, tapbackBorder, ReactionRing, tapbackShape, tapbackShape),
                 )
                 .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
                 .padding(horizontal = 7.dp),

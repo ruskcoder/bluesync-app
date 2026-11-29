@@ -115,6 +115,8 @@ pub struct Session {
     pub(crate) focus_handles: AsyncMutex<Vec<String>>,
     /// Built the first time the Find My page opens. See [`Session::find_my_refresh`].
     pub(crate) find_my: AsyncMutex<super::findmy::FindMyState>,
+    /// The iCloud Keychain and messages clients, and what has been read of the history so far.
+    pub(crate) cloud: AsyncMutex<super::cloud::CloudState>,
     /// Keeps Apple sending the push that announces a shared location. Dropping it stops them.
     _find_my_interest: rustpush::APSInterestToken,
     /// Attachments that reached Apple for a message that has not been confirmed as sent yet.
@@ -197,6 +199,7 @@ async fn open(
         focus_interest: AsyncMutex::new(None),
         focus_handles: AsyncMutex::new(Vec::new()),
         find_my: AsyncMutex::default(),
+        cloud: AsyncMutex::default(),
         _find_my_interest: find_my_interest,
         uploads: Default::default(),
     }))

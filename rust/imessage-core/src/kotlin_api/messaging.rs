@@ -1955,11 +1955,15 @@ impl Session {
 /// Fetch an attachment's bytes to `path`, using the handle from [`AttachmentInfo::token`].
 #[uniffi::export(async_runtime = "tokio")]
 pub async fn download_attachment(session: Arc<Session>, token: String, path: String) -> Result<()> {
-    let attachment = api::restore_attachment(token);
     let path = std::path::Path::new(&path);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
+    // History read back from iCloud: its files are CloudKit assets, not MMCS transfers.
+    if let Some(record) = token.strip_prefix("icloud:") {
+        return session.download_cloud_attachment(record, path).await;
+    }
+    let attachment = api::restore_attachment(token);
 
     let mut file = std::fs::File::create(path)?;
     attachment

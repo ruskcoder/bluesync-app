@@ -11,6 +11,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.automirrored.outlined.Message
+import androidx.compose.material.icons.outlined.CloudSync
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.DonutSmall
 import androidx.compose.material.icons.outlined.Groups
@@ -78,6 +80,8 @@ fun SettingsHomeScreen(
         device = runCatching { imessageService.hardware()?.details() }.getOrNull()
     }
 
+    var exportOpen by remember { mutableStateOf(false) }
+
     val newestWhatsNew = remember { WhatsNew.entries(context).firstOrNull()?.key }
     val whatsNewUnread = newestWhatsNew != null && settings.whatsNewSeen != newestWhatsNew
 
@@ -131,6 +135,12 @@ fun SettingsHomeScreen(
                 chevron = true,
                 onClick = { onNavigate("connection") },
             )
+            SettingsRow(
+                icon = Icons.Outlined.CloudSync,
+                title = "iMessage sync",
+                chevron = true,
+                onClick = { onNavigate("icloud") },
+            )
         }
         SettingsGroup(title = "Personalize") {
             SettingsRow(icon = Icons.Outlined.Palette, title = "Appearance", chevron = true, onClick = { onNavigate("appearance") })
@@ -147,6 +157,7 @@ fun SettingsHomeScreen(
         SettingsGroup(title = "Data") {
             SettingsRow(icon = Icons.Outlined.Groups, title = "Lists", chevron = true, onClick = { onNavigate("lists") })
             SettingsRow(icon = Icons.Outlined.DonutSmall, title = "Storage and data", chevron = true, onClick = { onNavigate("storage") })
+            SettingsRow(icon = Icons.Outlined.Description, title = "Export all transcripts", onClick = { exportOpen = true })
         }
         SettingsGroup(title = "About") {
             SettingsRow(icon = Icons.AutoMirrored.Outlined.HelpOutline, title = "Help", chevron = true, onClick = { onNavigate("help") })
@@ -163,5 +174,15 @@ fun SettingsHomeScreen(
                 },
             )
         }
+    }
+
+    if (exportOpen) {
+        com.ruskcoder.messages.ui.components.TranscriptExportDialog(
+            exporter = (context.applicationContext as com.ruskcoder.messages.MessagesApp).container.transcriptExporter,
+            chatIds = null,
+            title = "Export all transcripts",
+            fileStem = "Messages transcripts",
+            onDismiss = { exportOpen = false },
+        )
     }
 }

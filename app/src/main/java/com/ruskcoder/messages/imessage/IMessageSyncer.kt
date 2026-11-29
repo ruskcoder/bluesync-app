@@ -495,7 +495,32 @@ class IMessageSyncer(
         }
     }
 
-    private suspend fun receiveText(event: IncomingEvent.Text) {
+    /**
+     * File a message read back from iCloud — see [ICloudSync].
+     *
+     * The same path a live push takes, so history ends up as exactly the rows the message would
+     * have made had it arrived here, but quietly: nothing is announced or counted as unread, and
+     * attachments are left for [resumePendingDownloads] to fetch a few at a time rather than all at
+     * once. Returns false for anything this does not file, which the caller holds back and offers
+     * again — a tapback is only worth anything once the message it is on has been stored.
+     */
+    suspend fun importHistory(event: IncomingEvent): Boolean {
+        ensureLocalHandles()
+        return when (event) {
+            is IncomingEvent.Text -> {
+                receiveText(event, history = true)
+                true
+            }
+            is IncomingEvent.Tapback -> {
+                if (chats.chatIdForMessage(event.targetGuid) == null) return false
+                receiveTapback(event, history = true)
+                true
+            }
+            else -> true
+        }
+    }
+
+    private suspend fun receiveText(event: IncomingEvent.Text, history: Boolean = false) {
         val chatId = Handles.chatId(event.chat, localKeys)
         val mine = isMine(event.sender, event.chat)
 
@@ -510,7 +535,7 @@ class IMessageSyncer(
 
         // Which conversation a message was filed under, and which side of it, is the thing that
         // goes wrong invisibly — the message is stored, just not where anyone is looking.
-        Log.d(
+        if (!history) Log.d(
             TAG,
             "text ${event.guid} -> chat=$chatId mine=$mine sender=${event.sender} " +
                 "chatSender=${event.chat.sender} participants=${event.chat.participants} " +
@@ -520,7 +545,7 @@ class IMessageSyncer(
         // A reply carries only the guid of what it answers, never its text, so the quote has to be
         // resolved from what we already stored — otherwise the reply bubble renders empty.
         val quoted = event.replyToGuid?.let { chats.quotedMessage(it, event.replyToPart) }
-        if (event.replyToGuid != null && quoted == null) {
+        if (event.replyToGuid != null && quoted == null && !history) {
             Log.d(TAG, "reply ${event.guid} quotes ${event.replyToGuid} which is not stored here")
         }
 
@@ -533,7 +558,7 @@ class IMessageSyncer(
         // The message is what they were typing, so the indicator has served its purpose. Waiting
         // for Apple's cancel leaves it hanging under the message that just arrived. Only this
         // sender stops: in a group, somebody else may still be part-way through their own.
-        clearTyping(chatId, event.sender)
+        if (!history) clearTyping(chatId, event.sender)
 
         // A message carrying a file is an attachment message whether or not it also has text —
         // the text is the caption. Deciding on the text instead would silently drop the photo from
@@ -616,7 +641,8 @@ class IMessageSyncer(
                         wireGuid = event.guid,
                         attachmentToken = attachment.token,
                         verificationFailed = event.verificationFailed,
-                    ),
+                        // Delivered long ago: an old message of ours wears no tick it cannot vouch for.
+                    ).let { if (history && mine) it.copy(status = DeliveryStatus.DELIVERED.name) else it },
                 )
             }
             if (caption != null || event.attachments.isEmpty()) {
@@ -652,7 +678,7 @@ class IMessageSyncer(
                         textRuns = runs,
                         linkPreview = link,
                         verificationFailed = event.verificationFailed,
-                    ),
+                    ).let { if (history && mine) it.copy(status = DeliveryStatus.DELIVERED.name) else it },
                 )
             }
         }
@@ -662,9 +688,12 @@ class IMessageSyncer(
             identity = identity,
             entities = parts,
             chatFields = fieldsFor(event.chat),
-            unread = !mine,
+            unread = !mine && !history,
+            history = history,
         )
         if (!inserted) return
+        // Its files are fetched by the resume pass, a few at a time, once the import has finished.
+        if (history) return
 
         // Our own messages arrive back over the socket when another of our devices sent them;
         // notifying for those would mean being told about something we just did. Nor is there
@@ -812,7 +841,7 @@ class IMessageSyncer(
         }
     }
 
-    private suspend fun receiveTapback(event: IncomingEvent.Tapback) {
+    private suspend fun receiveTapback(event: IncomingEvent.Tapback, history: Boolean = false) {
         val chatId = chats.chatIdForMessage(event.targetGuid)
             // A tapback on a message we never stored has nothing to attach to. That happens for
             // history predating setup, and dropping it is the only sensible outcome.
@@ -837,7 +866,7 @@ class IMessageSyncer(
         // Someone reacting is worth a notification the same way a message is — but only a reaction
         // being added, from someone other than us, in a conversation that is neither on screen nor
         // silenced. A reaction being taken back is not something to be pinged about.
-        if (event.enable && !isMine(event.sender, event.chat) &&
+        if (!history && event.enable && !isMine(event.sender, event.chat) &&
             chatId != activeChatId.value && chats.announces(chatId)
         ) {
             val identity = identityFor(event.chat)

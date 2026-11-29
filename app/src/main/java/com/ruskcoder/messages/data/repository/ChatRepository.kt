@@ -143,6 +143,8 @@ class ChatRepository(
     private val messageDao: MessageDao,
     private val settingsRepository: SettingsRepository,
     private val scope: CoroutineScope,
+    /** Each conversation's unsent send-bar text — see [DraftStore]. */
+    val drafts: DraftStore,
 ) {
     data class Counts(
         val unread: Int = 0,
@@ -862,12 +864,20 @@ class ChatRepository(
         unread: Boolean,
     ): Boolean = receiveMessages(identity, listOf(entity), chatFields, unread)
 
+    /** Every conversation, most recent first, as stored — for a transcript export. */
+    suspend fun exportChats(): List<ChatEntity> = chatDao.loadAll()
+
+    /** One conversation's every row, oldest first — for a transcript export. */
+    suspend fun exportMessages(chatId: String): List<MessageEntity> = messageDao.loadForChat(chatId)
+
     /** Stores every part of one Apple message atomically and reports whether anything was new. */
     suspend fun receiveMessages(
         identity: ChatIdentity,
         entities: List<MessageEntity>,
         chatFields: IMessageChatFields,
         unread: Boolean,
+        /** Read back from iCloud rather than just arrived — see [ChatDao.bumpIfNewer]. */
+        history: Boolean = false,
     ): Boolean {
         var inserted = false
         writeMutex.withLock {
@@ -898,12 +908,16 @@ class ChatRepository(
                 heldReceipts.remove(guid)?.forEach { applyReceipt(guid, it.sender, it.status, it.at) }
             }
             val preview = fresh.last()
-            chatDao.bumpAfterMessage(
-                identity.id,
-                preview.body.ifEmpty { "Attachment" },
-                preview.createdAt,
-                unreadDelta = if (unread) 1 else 0,
-            )
+            if (history) {
+                chatDao.bumpIfNewer(identity.id, preview.body.ifEmpty { "Attachment" }, preview.createdAt)
+            } else {
+                chatDao.bumpAfterMessage(
+                    identity.id,
+                    preview.body.ifEmpty { "Attachment" },
+                    preview.createdAt,
+                    unreadDelta = if (unread) 1 else 0,
+                )
+            }
         }
         return inserted
     }

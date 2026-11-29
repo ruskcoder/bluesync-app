@@ -210,6 +210,17 @@ impl<T: AnisetteProvider> TokenProvider<T> {
         }
         state.mme.as_ref().expect("no MME?").tokens.get(token).ok_or(PushError::TokenMissing).cloned()
     }
+
+    /// The whole MobileMe delegate, refreshed on the same schedule as [get_mme_token]. Its config
+    /// names the per-account service hosts, such as the escrow proxy the iCloud Keychain talks to.
+    pub async fn get_mme_delegate(&self) -> Result<MobileMeDelegateResponse, PushError> {
+        let mut state = self.state.lock().await;
+        if state.mme.is_none() || SystemTime::now().duration_since(state.refreshed).unwrap()
+            > Duration::from_secs(60 * 60 * 24 * 7) {
+            self.refresh_mme(&mut *state).await?;
+        }
+        state.mme.clone().ok_or(PushError::TokenMissing)
+    }
 }
 
 #[derive(Deserialize)]
@@ -219,7 +230,7 @@ pub struct IDSDelegateResponse {
     pub profile_id: String,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, Clone)]
 pub struct MobileMeDelegateResponse {
     pub tokens: HashMap<String, String>,
     #[serde(default)]

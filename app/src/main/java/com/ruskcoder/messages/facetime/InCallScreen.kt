@@ -383,7 +383,9 @@ fun InCallScreen(
     pip: Boolean = false,
 ) {
     val controls = CallControls(state, onAccept, onDecline, onHangUp, onMute, onCamera, onFlip, onSpeaker, onScreenShare, onAddPeople, onMessage)
-    val video = state.videoCall || state.cameraOn || state.remoteVideo.isNotEmpty()
+    // A group call is always drawn as FaceTime draws one, a grid of everyone, even audio only and
+    // with a single person on the other end.
+    val video = state.isGroup || state.videoCall || state.cameraOn || state.remoteVideo.isNotEmpty()
     // A video call ringing in over your own camera is drawn by the video layout itself, so the
     // preview you see while it rings is the very one that carries on once you answer.
     val ringingPreview = state.phase == CallPhase.RINGING_IN && state.cameraOn && cameraAllowed

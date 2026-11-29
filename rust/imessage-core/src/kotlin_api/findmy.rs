@@ -156,7 +156,7 @@ impl Session {
     /// Log the saved account back in, which is what fills in its tokens and the DSID every Find My
     /// URL is built from. Deliberately not `login_saved`: that also redoes the IDS sign-in, and
     /// iMessage's registration has no reason to be disturbed by opening a map.
-    async fn find_my_login(&self, state: &mut FindMyState) -> Result<Account> {
+    pub(crate) async fn find_my_login(&self, state: &mut FindMyState) -> Result<Account> {
         if let Some(account) = &state.account {
             return Ok(account.clone());
         }
@@ -207,7 +207,7 @@ impl Session {
         let _ = std::fs::remove_file(self.find_my_path(TOKENS_FILE));
     }
 
-    fn find_my_tokens(&self, account: &Account) -> std::sync::Arc<TokenProvider<DefaultAnisetteProvider>> {
+    pub(crate) fn find_my_tokens(&self, account: &Account) -> std::sync::Arc<TokenProvider<DefaultAnisetteProvider>> {
         let saved: TokenProviderState =
             api::read_sealed(&self.find_my_path(TOKENS_FILE)).unwrap_or_default();
         let tokens_path = self.find_my_path(TOKENS_FILE);

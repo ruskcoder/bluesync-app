@@ -1,7 +1,7 @@
 use std::{io::Cursor, collections::HashMap};
 
 use crate::{APSConnectionResource, aps::get_message, error::PushError, mmcsp::{self, Container as ProtoContainer, FordChunk, FordChunkItem, FordItem, HttpRequest, authorize_get_response, authorize_put::put_data::{Chunk, FordDesc}, authorize_put_response::{UploadTarget, upload_target::ChunkIdentifier}}, util::{REQWEST, REQWEST_NO_TIMEOUT, decode_hex, encode_hex, plist_to_bin}};
-use aes::Aes256;
+use aes::{Aes128, Aes256};
 use aes_siv::siv::CmacSiv;
 use hkdf::Hkdf;
 use log::{debug, info, warn};
@@ -1037,9 +1037,14 @@ impl MMCSGetContainer {
         })).collect()
     }
     
-    fn get_ford_chunks(&self) -> Vec<ChunkDesc> {
-        self.container.chunks.iter().filter_map(|chunk| chunk.encryption.as_ref().map(|meta| ChunkDesc {
-            id: meta.for_chunks.as_ref().unwrap().keys_container.clone().try_into().unwrap(),
+    /// The Ford (chunk-key) entries this container holds, each named by where it sits.
+    ///
+    /// Not by its `keys_container` id: one storage object can carry the key tables of several files
+    /// under the same id at different offsets, and the matcher routes chunks by id alone, so a file
+    /// could be handed another file's table and then fail to decrypt it.
+    fn get_ford_chunks(&self, container_index: usize) -> Vec<ChunkDesc> {
+        self.container.chunks.iter().enumerate().filter_map(|(chunk_index, chunk)| chunk.encryption.as_ref().map(|meta| ChunkDesc {
+            id: ford_slot_id(container_index, chunk_index),
             size: meta.size as usize,
             key: ChunkEncryption::None,
             offset: Some(meta.offset as usize),
@@ -1110,6 +1115,87 @@ pub async fn authorize_get(config: &MMCSConfig, url: &str, files: &[(Vec<u8>, &s
     })
 }
 
+/// Decrypt a file's Ford blob -- the table of per-chunk keys a v2 (PCSMMCS2) file is stored with --
+/// and read the table out of it.
+///
+/// The blob is `[version][16-byte IV][AES-SIV ciphertext]`, keyed by HKDF over the file's key. The
+/// version says how big that key is: 4 is AES-256 SIV over 64 derived bytes, 3 is AES-128 SIV over
+/// 32. Only 4 used to be read, so every file written with a 3 failed authentication. The key itself
+/// can also come with a one-byte type prefix in front of it, which is tried without as well.
+///
+/// The plaintext is normally a `FordChunk` wrapping the `FordItem`; a bare `FordItem` is accepted
+/// too. Everything is an error rather than a panic, and a blob nothing opens is logged in enough
+/// detail to see why.
+/// A chunk id for the Ford entry at one position of an authorizeGet response, unique within it.
+fn ford_slot_id(container_index: usize, chunk_index: usize) -> [u8; 21] {
+    let mut id = [0xF0u8; 21];
+    id[1..9].copy_from_slice(&(container_index as u64).to_be_bytes());
+    id[9..17].copy_from_slice(&(chunk_index as u64).to_be_bytes());
+    id
+}
+
+fn open_ford(ford: &[u8], key: &[u8], expected_checksum: &[u8]) -> Result<FordItem, PushError> {
+    let fail = |why: String| PushError::MMCSGetFailed(Some(why));
+    if ford.len() < 18 {
+        return Err(fail(format!("Ford blob is only {} bytes", ford.len())));
+    }
+    let (version, iv, body) = (&ford[..1], &ford[1..17], &ford[17..]);
+
+    let mut keys: Vec<&[u8]> = vec![key];
+    if matches!(key.len(), 17 | 33) {
+        keys.push(&key[1..]);
+    }
+
+    let mut plaintexts = vec![];
+    for key in &keys {
+        let hk = Hkdf::<Sha256>::new(Some("PCSMMCS2".as_bytes()), key);
+        let mut derived = [0u8; 64];
+        hk.expand(&[], &mut derived).map_err(|e| fail(format!("Ford key derivation: {e}")))?;
+
+        let wide = CmacSiv::<Aes256>::new_from_slice(&derived)
+            .ok()
+            .and_then(|mut c| c.decrypt::<&[&[u8]], &&[u8]>(&[iv, version], body).ok());
+        let narrow = || CmacSiv::<Aes128>::new_from_slice(&derived[..32])
+            .ok()
+            .and_then(|mut c| c.decrypt::<&[&[u8]], &&[u8]>(&[iv, version], body).ok());
+        // The version byte says which to expect; the other is only a fallback.
+        let opened = if version[0] == 3 { narrow().or(wide) } else { wide.or_else(narrow) };
+        if let Some(data) = opened {
+            plaintexts.push(data);
+        }
+    }
+
+    for data in &plaintexts {
+        if let Ok(FordChunk { item: Some(item) }) = FordChunk::decode(Cursor::new(data)) {
+            if !item.chunks.is_empty() {
+                return Ok(item);
+            }
+        }
+        if let Ok(item) = FordItem::decode(Cursor::new(data)) {
+            if !item.chunks.is_empty() && item.chunks.iter().all(|c| !c.key.is_empty()) {
+                return Ok(item);
+            }
+        }
+    }
+
+    let opened = plaintexts.first().map(|d| encode_hex(&d[..d.len().min(96)]));
+    // An uploader names the blob `0x01 || sha1(key)`, so this says whether the key is the one the
+    // blob was sealed with -- and therefore whether it is the key or the blob that is wrong.
+    let key_matches = expected_checksum.len() == 21 && expected_checksum[1..] == sha1(key)[..];
+    warn!(
+        "could not read a Ford blob: version {} key {} bytes (matches checksum: {key_matches}, checksum {}) blob {} bytes; {}",
+        version[0],
+        key.len(),
+        encode_hex(expected_checksum),
+        ford.len(),
+        match &opened {
+            Some(hex) => format!("decrypted to {hex}"),
+            None => "no key opened it".to_string(),
+        },
+    );
+    Err(fail(if opened.is_some() { "Ford blob holds no chunk keys".into() } else { "could not decrypt the Ford blob".into() }))
+}
+
 pub async fn get_mmcs(config: &MMCSConfig, authorized: AuthorizedOperation, files: Vec<(Vec<u8>, &str, impl WriteContainer + Send + Sync, Option<Vec<u8>>)>, progress: impl FnMut(usize, usize) + Send + Sync, ford: bool) -> Result<(), PushError> {
     let mut files = files.into_iter().map(|(a, b, c, k)| (a, b, Some(c), k)).collect::<Vec<_>>();
 
@@ -1138,7 +1224,11 @@ pub async fn get_mmcs(config: &MMCSConfig, authorized: AuthorizedOperation, file
         let Some(container) = files.iter_mut().find(|container| &container.0 == &wanted_chunks.file_checksum && container.2.is_some()) else { return None };
 
         if let Some(ford) = &wanted_chunks.ford_reference {
-            ford_containers.push((wanted_chunks.chunk_references.clone(), ford.clone(), vec![0u8; 0], container.3.clone().expect("Ford chunk has no key!")));
+            let Some(key) = container.3.clone() else {
+                warn!("a v2 file came without its Ford key");
+                return None
+            };
+            ford_containers.push((wanted_chunks.chunk_references.clone(), ford.clone(), vec![0u8; 0], key, wanted_chunks.ford_checksum.clone()));
         }
 
         Some(ChunkedContainer::new(wanted_chunks.chunk_references.iter().map(|chunk| {
@@ -1157,24 +1247,29 @@ pub async fn get_mmcs(config: &MMCSConfig, authorized: AuthorizedOperation, file
 
     let mut ford_keymap: HashMap<Vec<u8>, (Vec<u8>, Vec<u8>)> = HashMap::new();
     if !ford_containers.is_empty() {
-        let ford_sources: Vec<ChunkedContainer<MMCSGetContainer>> = response.f1.as_ref().unwrap().containers.iter().map(|container| {
-            let container = MMCSGetContainer::new(container.clone(), config.user_agent.clone());
-            ChunkedContainer::new(container.get_ford_chunks(), container)
-        }).collect();
+        // Only containers that hold a Ford entry: one without any would be opened for nothing.
+        let ford_sources: Vec<ChunkedContainer<MMCSGetContainer>> = response.f1.as_ref().unwrap().containers.iter().enumerate()
+            .filter(|(_, container)| container.chunks.iter().any(|c| c.encryption.is_some()))
+            .map(|(index, container)| {
+                let container = MMCSGetContainer::new(container.clone(), config.user_agent.clone());
+                ChunkedContainer::new(container.get_ford_chunks(index), container)
+            }).collect();
 
-        let targets = ford_containers.iter_mut().map(|c| {
-            let container = containers.get(c.1.container_index as usize).unwrap();
-            let chunk = &container.chunks[c.1.chunk_index as usize].encryption.as_ref().expect("Ford chunk has no ford meta?");
-            
-            ChunkedContainer::new(vec![
+        let mut targets = vec![];
+        for c in ford_containers.iter_mut() {
+            let chunk = containers.get(c.1.container_index as usize)
+                .and_then(|container| container.chunks.get(c.1.chunk_index as usize))
+                .and_then(|chunk| chunk.encryption.as_ref())
+                .ok_or(PushError::MMCSGetFailed(Some("Ford reference points at nothing".to_string())))?;
+            targets.push(ChunkedContainer::new(vec![
                 ChunkDesc {
-                    id: chunk.for_chunks.as_ref().unwrap().keys_container.clone().try_into().unwrap(),
+                    id: ford_slot_id(c.1.container_index as usize, c.1.chunk_index as usize),
                     size: chunk.size as usize,
                     key: ChunkEncryption::None, // do not re-encrypt for output
                     offset: None,
                 }
-            ], FileContainer::new(Cursor::new(&mut c.2)))
-        }).collect::<Vec<_>>();
+            ], FileContainer::new(Cursor::new(&mut c.2))));
+        }
 
         let mut matcher = MMCSMatcher {
             sources: ford_sources,
@@ -1184,29 +1279,17 @@ pub async fn get_mmcs(config: &MMCSConfig, authorized: AuthorizedOperation, file
         };
         matcher.transfer_chunks(config, |a, b| { }).await?;
 
-        for (references, _ford_ref, ford, key) in ford_containers {
-        
-            let hk = Hkdf::<Sha256>::new(Some("PCSMMCS2".as_bytes()), &key);
-            let mut result = [0u8; 64];
-            hk.expand(&[], &mut result).unwrap();
-
-            let mut cipher = CmacSiv::<Aes256>::new_from_slice(&result).unwrap();
-            // first byte is 4 if initial key is 256 bit, 3 otherwise
-            let data = cipher.decrypt::<&[&[u8]], &&[u8]>(&[&ford[1..17], &ford[..1]], &ford[17..]).unwrap();
-            println!("{}", encode_hex(&data));
-
-            let chunks = FordChunk::decode(Cursor::new(&data))?;
-            let item = chunks.item.expect("Ford chunks missing?");
+        for (references, _ford_ref, ford, key, checksum) in ford_containers {
+            let item = open_ford(&ford, &key, &checksum)?;
+            if item.chunks.len() != references.len() {
+                warn!("Ford table has {} keys for {} chunks", item.chunks.len(), references.len());
+            }
             for (ford, reference) in item.chunks.into_iter().zip(references.iter()) {
                 let container = containers.get(reference.container_index as usize).unwrap();
                 let chunk = &container.chunks[reference.chunk_index as usize];
 
                 ford_keymap.insert(chunk.meta.as_ref().unwrap().checksum.clone(), (ford.key, ford.chunk_len));
             }
-
-            let mut total_hasher = Sha1::new();
-            total_hasher.update(&ford);
-            println!("{}", encode_hex(&total_hasher.finish()))
         }
     }
 

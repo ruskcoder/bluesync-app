@@ -162,6 +162,7 @@ async fn open(
     identity: IDSNGMIdentity,
     push: Option<rustpush::APSState>,
 ) -> Result<Arc<Session>> {
+    rustpush::signin_gate::open(std::path::Path::new(&dir));
     let (conn, error) = api::setup_push(&config, &identity, push, dir.clone()).await;
     if let Some(error) = error {
         return Err(error.into());
@@ -243,6 +244,11 @@ impl Session {
 }
 
 impl Session {
+    async fn forget_accounts(&self) {
+        *self.cloud.lock().await = Default::default();
+        *self.find_my.lock().await = Default::default();
+    }
+
     /// Drive Apple's login state machine until it needs the user, or finishes.
     ///
     /// Loops because one step cascades into the next: `NeedsLogin` re-authenticates, which may land
@@ -373,6 +379,9 @@ impl Session {
     pub async fn login(&self, apple_id: String, password: String) -> Result<LoginStep> {
         // Apple only accepts a lowercased Apple ID.
         let apple_id = apple_id.to_lowercase();
+
+        // These hold the password from the last sign-in, and would go on sending it after this one.
+        self.forget_accounts().await;
 
         let (account, state) = api::try_auth(
             self.dir.clone(),

@@ -54,9 +54,15 @@ struct IndexedAttachment {
 }
 
 /// What the iCloud page has built and read so far in this process.
+/// How long a failure to reach iCloud is the answer before it is tried again.
+const CLIENTS_RETRY: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
 #[derive(Default)]
 pub(crate) struct CloudState {
     clients: Option<CloudClients>,
+    /// Why building the clients last failed, and when. Every pending attachment asks for them, so
+    /// without this a failure was tried again, sign-in and all, once per attachment.
+    failed: Option<(std::time::Instant, String)>,
     /// The bottles [`Session::icloud_devices`] last listed, by the index it handed out.
     bottles: Vec<EscrowData>,
     /// Chats by every name a message can address them by: guid, chat identifier and group id.
@@ -361,6 +367,26 @@ impl Session {
         if let Some(clients) = &state.clients {
             return Ok(clients.clone());
         }
+        if let Some((at, reason)) = &state.failed {
+            if at.elapsed() < CLIENTS_RETRY {
+                return Err(ImError::msg(reason.clone()));
+            }
+        }
+        match self.build_cloud_clients(state).await {
+            Ok(clients) => {
+                state.failed = None;
+                Ok(clients)
+            }
+            // Not a failure: nothing is retried until the code arrives (see `find_my_login`).
+            Err(ImError::FindMyNeedsCode) => Err(ImError::FindMyNeedsCode),
+            Err(error) => {
+                state.failed = Some((std::time::Instant::now(), error.to_string()));
+                Err(error)
+            }
+        }
+    }
+
+    async fn build_cloud_clients(&self, state: &mut CloudState) -> Result<CloudClients> {
         let account = {
             let mut find_my = self.find_my.lock().await;
             self.find_my_login(&mut find_my).await?

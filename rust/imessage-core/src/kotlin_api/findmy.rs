@@ -9,7 +9,7 @@ use log::warn;
 use serde::{Deserialize, Serialize};
 use rustpush::{
     APSMessage, AnisetteProvider, IMClient, CircleClientSession, DefaultAnisetteProvider, IdmsMessage,
-    LoginState, PersistAccountData, TokenProvider, TokenProviderState, VerifyBody,
+    LoginState, PersistAccountData, PushError, TokenProvider, TokenProviderState, VerifyBody,
     findmy::{FindMyFriendsClient, FindMyPhoneClient, Follow, FoundDevice, Location},
 };
 use tokio::sync::broadcast;
@@ -71,6 +71,38 @@ pub struct FindMySnapshot {
     /// The people this account is sharing its own location with.
     pub followers: Vec<FindMyFriend>,
     pub devices: Vec<FindMyDevice>,
+}
+
+/// Apple was never reached, as opposed to answering with something unreadable.
+fn unreachable(error: &PushError) -> bool {
+    matches!(error, PushError::RequestError(error) if error.is_connect() || error.is_timeout())
+}
+
+/// Kept apart so that a dropped connection can be told from Apple turning the session down.
+enum BuildError {
+    Push(PushError),
+    Other(ImError),
+}
+
+impl From<PushError> for BuildError {
+    fn from(error: PushError) -> Self {
+        Self::Push(error)
+    }
+}
+
+impl From<ImError> for BuildError {
+    fn from(error: ImError) -> Self {
+        Self::Other(error)
+    }
+}
+
+impl From<BuildError> for ImError {
+    fn from(error: BuildError) -> Self {
+        match error {
+            BuildError::Push(error) => error.into(),
+            BuildError::Other(error) => error,
+        }
+    }
 }
 
 /// Held between refreshes because each client carries a server context Apple expects back.
@@ -162,26 +194,31 @@ impl Session {
         }
         // iCloud tokens from an earlier sign-in need no login at all, and so no code.
         if self.find_my_path(TOKENS_FILE).exists() {
-            if let Some(persisted) = api::read_sealed::<PersistAccountData>(&self.find_my_path(ACCOUNT_FILE)) {
+            let saved = api::read_gsa_account(self.dir.clone());
+            let session = api::read_sealed::<PersistAccountData>(&self.find_my_path(ACCOUNT_FILE));
+            if let (Some(mut persisted), Some((_, password))) = (session, saved) {
+                // This file's own copy of the password is as old as the session is.
+                persisted.hashed_password = password;
                 let account =
                     api::restore_account_with(&self.dir, &self.anisette, &self.config, &self.conn, persisted).await?;
                 state.account = Some(account.clone());
                 return Ok(account);
             }
         }
+        // Already logged in and waiting on a code. Every attachment asks this, so logging in again
+        // for each would be a burst of logins.
+        if state.unverified.is_some() {
+            return Err(ImError::FindMyNeedsCode);
+        }
         let account = api::restore_account(self.dir.clone(), &self.anisette, &self.config, &self.conn)
             .await
             .ok_or_else(|| ImError::msg("Sign in to an Apple Account to use Find My"))?;
-        let login = {
-            let mut locked = account.lock().await;
-            let persisted = locked
-                .persisted
-                .as_ref()
-                .ok_or_else(|| ImError::msg("Sign in to an Apple Account to use Find My"))?;
-            let (username, password) = (persisted.username.clone(), persisted.hashed_password.clone());
-            locked.login_email_pass(&username, &password).await
-        }
-        .map_err(|error| ImError::msg(format!("Could not sign in to your Apple Account: {error}")))?;
+        let login = account
+            .lock()
+            .await
+            .relog(false)
+            .await
+            .map_err(|error| ImError::msg(format!("Could not sign in to your Apple Account: {error}")))?;
 
         match login {
             LoginState::LoggedIn => {
@@ -263,7 +300,7 @@ impl Session {
         }
     }
 
-    async fn build_find_my(&self, account: Account) -> Result<FindMyClients> {
+    async fn build_find_my(&self, account: Account) -> std::result::Result<FindMyClients, BuildError> {
         let tokens = self.find_my_tokens(&account);
         let dsid = Self::find_my_dsid(&account).await?;
 
@@ -338,8 +375,10 @@ impl Session {
             match self.build_find_my(account).await {
                 Ok(clients) => state.clients = Some(clients),
                 Err(error) => {
-                    self.forget_find_my_tokens(state);
-                    return Err(error);
+                    if !matches!(&error, BuildError::Push(error) if unreachable(error)) {
+                        self.forget_find_my_tokens(state);
+                    }
+                    return Err(error.into());
                 }
             }
         }
@@ -349,15 +388,18 @@ impl Session {
 
         if !fresh {
             let config = self.config.config();
-            let refreshed = async {
+            let refreshed: std::result::Result<(), PushError> = async {
                 clients.friends.refresh(&*config).await?;
                 clients.phone.refresh(&*config).await
             }
             .await;
             if let Err(error) = refreshed {
-                // A context Apple rejected stays rejected, so the next attempt starts clean.
-                *held = None;
-                self.forget_find_my_tokens(state);
+                // A context Apple rejected stays rejected, so the next attempt starts clean. Being
+                // offline says nothing about the session, and forgetting it costs a password login.
+                if !unreachable(&error) {
+                    *held = None;
+                    self.forget_find_my_tokens(state);
+                }
                 return Err(error.into());
             }
         }
@@ -418,7 +460,14 @@ impl Session {
             .ok_or_else(|| ImError::msg("No verification is in progress"))?;
         // Subscribed first: the push answering this can land before the request returns.
         let watch = api::subscribe_conn(&self.conn);
-        let (circle, _, _) = api::send_2fa_to_devices(&account, &self.conn).await?;
+        let (circle, _, _) = match api::send_2fa_to_devices(&account, &self.conn).await {
+            Ok(sent) => sent,
+            Err(error) => {
+                // Too old a login to ask for a code on. The next refresh makes a new one.
+                state.unverified = None;
+                return Err(error.into());
+            }
+        };
         state.circle = Some(circle);
         state.watch = Some(watch);
         Ok(())

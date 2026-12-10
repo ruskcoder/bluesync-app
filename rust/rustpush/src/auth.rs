@@ -86,6 +86,32 @@ impl Default for TokenProviderState {
     }
 }
 
+/// When the iCloud (MobileMe) delegate may be asked for again. One for the whole process, since
+/// every token provider here stands for the same account.
+struct MmeRefresh {
+    last: Option<SystemTime>,
+    failures: u32,
+}
+
+impl MmeRefresh {
+    fn wait_left(&self) -> Option<Duration> {
+        let wait = if self.failures == 0 {
+            Duration::from_secs(10 * 60)
+        } else {
+            Duration::from_secs((10 * 60u64 << self.failures.min(5)).min(6 * 3600))
+        };
+        let since = SystemTime::now().duration_since(self.last?).ok()?;
+        wait.checked_sub(since)
+    }
+
+    fn record(&mut self, ok: bool) {
+        self.last = Some(SystemTime::now());
+        self.failures = if ok { 0 } else { self.failures.saturating_add(1) };
+    }
+}
+
+static MME_REFRESH: std::sync::Mutex<MmeRefresh> = std::sync::Mutex::new(MmeRefresh { last: None, failures: 0 });
+
 pub struct TokenProvider<T: AnisetteProvider> {
     account: Arc<DebugMutex<AppleAccount<T>>>,
     pub state: DebugMutex<TokenProviderState>,
@@ -190,7 +216,17 @@ impl<T: AnisetteProvider> TokenProvider<T> {
     }
 
     pub async fn refresh_mme(&self, state: &mut TokenProviderState) -> Result<(), PushError> {
+        // Every CloudKit request that comes back 401 lands here, and iCloud sync makes one per
+        // attachment, so without a limit a stale token turned into a sign-in per attachment.
+        if let Some(left) = MME_REFRESH.lock().unwrap().wait_left() {
+            return Err(PushError::ICloudRefreshWaiting(left.as_secs() / 60 + 1));
+        }
+        let result = self.refresh_mme_now(state).await;
+        MME_REFRESH.lock().unwrap().record(result.is_ok());
+        result
+    }
 
+    async fn refresh_mme_now(&self, state: &mut TokenProviderState) -> Result<(), PushError> {
         self.get_gsa_token("com.apple.gs.idms.pet").await.ok_or(PushError::TokenMissing)?;
         let delegates = login_apple_delegates(&mut *self.account.lock().await, None, &*self.os_config, &[LoginDelegate::MobileMe]).await?;
 

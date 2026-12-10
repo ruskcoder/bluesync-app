@@ -666,9 +666,11 @@ pub async fn restore_account(path: String, anisette: &ArcAnisetteClient<DefaultA
     
 
     let mut state = plist::from_file::<_, GSAConfig>(&dir.join("gsa.plist")).ok()?;
+    let persisted = state.to_persisted()
+        .map_err(|e| warn!("could not unseal the saved password: {e}")).ok()?;
 
     let mut apple_account =
-            AppleAccount::new_with_anisette(get_login_config(&dir, config, conn).await, anisette.clone(), Some(state.to_persisted()), Box::new(|_| {})).expect("aacbf?");
+            AppleAccount::new_with_anisette(get_login_config(&dir, config, conn).await, anisette.clone(), Some(persisted), Box::new(|_| {})).expect("aacbf?");
 
     if state.postdata_done.is_none() {
         info!("Updating postdata");
@@ -2281,13 +2283,15 @@ impl GSAConfig {
 
     /// What Grand Slam needs to sign back in. Tokens and account identifiers are not kept on disk;
     /// the first token request signs in again and fills them in.
-    fn to_persisted(&self) -> PersistAccountData {
-        PersistAccountData {
+    ///
+    /// Nothing if the password cannot be unsealed: an empty one sent in its place is a wrong one.
+    fn to_persisted(&self) -> Result<PersistAccountData, PushError> {
+        Ok(PersistAccountData {
             username: self.username.clone(),
-            hashed_password: self.get_password().unwrap_or_default(),
+            hashed_password: self.get_password()?,
             postdata_done: self.postdata_done,
             ..Default::default()
-        }
+        })
     }
 
     fn encrypt(password: &[u8]) -> Result<Data, PushError> {
@@ -2330,6 +2334,10 @@ pub fn write_gsa_account(path: String, username: String, hashed_password: &[u8])
         postdata_done: None,
     };
     plist::to_file_xml(dir.join("gsa.plist"), &state)?;
+    // Find My's session belongs to whichever account was here before.
+    let _ = std::fs::remove_file(dir.join("findmy_account.bin"));
+    let _ = std::fs::remove_file(dir.join("findmy_tokens.bin"));
+    rustpush::signin_gate::clear(&dir);
     Ok(())
 }
 
@@ -2441,7 +2449,7 @@ pub async fn try_auth(path: String, conf: &JoinedOSConfig, conn: &APSConnection,
     let mut apple_account =
         AppleAccount::new_with_anisette(get_login_config(&conf_dir, conf, conn).await, anisette.clone(), None, Box::new(|_| {}))?;
     
-    let result = if let Some((username, password)) = creds {
+    let login_state = if let Some((username, password)) = creds {
         reset_user(&path);
 
         let mut password_hasher = sha2::Sha256::new();
@@ -2450,13 +2458,12 @@ pub async fn try_auth(path: String, conf: &JoinedOSConfig, conn: &APSConnection,
         // Registration authenticates against the IDS profile service, which wants the password
         // itself rather than a PET, so hold on to it for the rest of this process's life.
         apple_account.plain_password = Some(password);
-        (username, hashed_password.to_vec())
+        apple_account.login_email_pass(&username, &hashed_password).await?
     } else {
         let state = plist::from_file::<_, GSAConfig>(&conf_dir.join("gsa.plist"))?;
-        (state.username.clone(), state.get_password()?)
+        apple_account.persisted = Some(state.to_persisted()?);
+        apple_account.relog(true).await?
     };
-
-    let login_state = apple_account.login_email_pass(&result.0, &result.1).await?;
 
     info!("Here3");
 
@@ -2877,6 +2884,7 @@ pub fn cancel_poll(cancel: &mpsc::Sender<()>) {
 fn reset_user(path: &str) {
     let dir = PathBuf::from_str(path).unwrap();
 
+    rustpush::signin_gate::clear(&dir);
     let _ = std::fs::remove_file(dir.join("gsa.plist"));
     let _ = std::fs::remove_file(dir.join("findmy.plist"));
     let _ = std::fs::remove_file(dir.join("findmy_account.bin"));

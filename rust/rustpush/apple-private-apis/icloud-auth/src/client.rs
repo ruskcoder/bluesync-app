@@ -157,6 +157,9 @@ pub struct AppleAccount<T: AnisetteProvider> {
     /// The most recent two-factor code the user typed. The IDS profile service wants it appended to
     /// the password, so reuse the one GSA already collected instead of asking for a second code.
     pub plain_2fa_code: Option<String>,
+    /// The saved password was accepted but Apple wants a code, which no refresh can supply. Until
+    /// one is verified, [`get_token`](Self::get_token) has nothing to gain from logging in again.
+    awaiting_code: bool,
 }
 
 #[derive(Serialize)]
@@ -328,6 +331,7 @@ impl<T: AnisetteProvider> AppleAccount<T> {
             update_persist,
             plain_password: None,
             plain_2fa_code: None,
+            awaiting_code: false,
         })
     }
 
@@ -425,6 +429,25 @@ impl<T: AnisetteProvider> AppleAccount<T> {
         )
     }
 
+    /// Log in with the saved password, if [`gate`](crate::gate) allows it. Anything that did not
+    /// come from the user typing a password belongs here rather than in `login_email_pass`.
+    pub async fn relog(&mut self, asked: bool) -> Result<LoginState, Error> {
+        // One at a time across every account object, so a burst sees the first one's verdict.
+        static ONE_AT_A_TIME: Mutex<()> = Mutex::const_new(());
+        let _turn = ONE_AT_A_TIME.lock().await;
+
+        let persisted = self.persisted.as_ref().ok_or(Error::NoSavedPassword)?;
+        if persisted.username.is_empty() || persisted.hashed_password.is_empty() {
+            return Err(Error::NoSavedPassword)
+        }
+        crate::gate::check(asked)?;
+        let username = persisted.username.clone();
+        let hashed_password = persisted.hashed_password.clone();
+        let result = self.login_email_pass(&username, &hashed_password).await;
+        crate::gate::record(&result);
+        result
+    }
+
     pub async fn get_token(&mut self, token: &str) -> Option<String> {
         let persisted = self.persisted.as_ref()?;
         let has_valid_token = if !persisted.tokens.is_empty() {
@@ -436,12 +459,14 @@ impl<T: AnisetteProvider> AppleAccount<T> {
         };
         if !has_valid_token {
             // we've elapsed, get new tokens...
-            let username = persisted.username.clone();
-            let hashed_password = persisted.hashed_password.clone();
-            match self.login_email_pass(&username, hashed_password.as_ref()).await {
+            if self.awaiting_code {
+                return None
+            }
+            match self.relog(false).await {
                 Ok(LoginState::LoggedIn) => {},
                 _err => {
                     error!("Failed to refresh tokens, state {_err:?}");
+                    self.awaiting_code = _err.is_ok();
                     return None
                 }
             }
@@ -956,6 +981,9 @@ impl<T: AnisetteProvider> AppleAccount<T> {
             .send().await?;
 
         if !res.status().is_success() {
+            let status = res.status();
+            let text = res.text().await.unwrap_or_default();
+            error!("send_sms_2fa_to_devices failed: HTTP {} — body: {}", status, text);
             return Err(Error::AuthSrp);
         }
 
@@ -976,8 +1004,22 @@ impl<T: AnisetteProvider> AppleAccount<T> {
             warn!("Got auth response {}", base64::encode(&body));
             return Err(Error::FailedGetting2FAConfig);
         }
+        let apple_headers = req.headers().iter()
+            .filter(|(k, _)| k.as_str().starts_with("x-apple") && !k.as_str().contains("token"))
+            .map(|(k, v)| format!("{}={}", k, v.to_str().unwrap_or("?")))
+            .collect::<Vec<_>>()
+            .join(", ");
         let resp = req.bytes().await?;
-        info!("Got gsa auth extras {:?}", str::from_utf8(&resp).unwrap());
+        info!("Got gsa auth extras (HTTP {status}) {:?}", String::from_utf8_lossy(&resp));
+        // Apple sometimes answers this with an empty body (seen right after signing in again
+        // following earlier code requests). Say so instead of failing with a JSON parse error.
+        if resp.iter().all(|b| b.is_ascii_whitespace()) {
+            warn!("gsa auth extras came back empty (HTTP {status}); headers: {apple_headers}");
+            return Err(Error::GsaUnreadable {
+                status,
+                detail: "Apple did not return the phone numbers for a code. Wait a few minutes, then sign in again.".to_string(),
+            });
+        }
         let mut new_state: AuthenticationExtras = serde_json::from_slice(&resp)?;
         if new_state.trusted_phone_numbers.is_empty() {
             return Err(Error::HardwareKeyError);
@@ -1080,6 +1122,7 @@ impl<T: AnisetteProvider> AppleAccount<T> {
         if let Some(pet) = headers.get("X-Apple-PE-Token") {
             account.parse_pet_header(header_str(pet)?)?;
             (self.update_persist)(account);
+            self.awaiting_code = false;
             return Ok(LoginState::LoggedIn);
         }
 
@@ -1120,6 +1163,7 @@ impl<T: AnisetteProvider> AppleAccount<T> {
         if let Some(pet) = res.headers().get("X-Apple-PE-Token") {
             account.parse_pet_header(header_str(pet)?)?;
             (self.update_persist)(account);
+            self.awaiting_code = false;
             return Ok(LoginState::LoggedIn);
         }
         (self.update_persist)(account);

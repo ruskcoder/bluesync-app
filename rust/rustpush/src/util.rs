@@ -1096,7 +1096,17 @@ impl<T: Resource + 'static> ResourceManager<T> {
                 let _ = generated_send.send(());
                 resolve_items(Ok(()), &mut sig_recv, &mut retry_now_recv);
             }
-            resource_state.send_replace(ResourceState::Closed);
+            // A final failure stays as it is: written over with `Closed`, every caller after it was
+            // told only "Resource has been closed!", and the reason (a 6005 needing a fresh sign-in)
+            // was nowhere to be found.
+            resource_state.send_if_modified(|state| {
+                if matches!(state, ResourceState::Failed(ResourceFailure { retry_wait: None, .. })) {
+                    false
+                } else {
+                    *state = ResourceState::Closed;
+                    true
+                }
+            });
             current_resource.abort();
             debug!("Resource {}: task closed", resource_name);
         });

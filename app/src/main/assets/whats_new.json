@@ -1,5 +1,19 @@
 [
   {
+    "version": "1.5",
+    "date": "2026-12-10",
+    "changes": {
+      "Apple Account": [
+        "Fixed the app signing in again and again with a saved password, which could lock your Apple Account",
+        "Once Apple turns down the saved password, the app stops trying it until you sign in again",
+        "Signing in again now replaces the old password everywhere, Find My and iCloud included"
+      ],
+      "iCloud": [
+        "Downloading synced attachments no longer signs in to Apple once per attachment"
+      ]
+    }
+  },
+  {
     "version": "1.4",
     "date": "2026-11-29",
     "changes": {

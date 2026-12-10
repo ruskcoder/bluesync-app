@@ -162,6 +162,8 @@ pub enum PushError {
     ReportSpamError(u32),
     #[error("Token missing")]
     TokenMissing,
+    #[error("Waiting before refreshing iCloud sign-in again. Try again in {0} min.")]
+    ICloudRefreshWaiting(u64),
     #[error("APS not ready! {0}")]
     APSNotReady(&'static str),
     #[error("Circle http error {0}")]

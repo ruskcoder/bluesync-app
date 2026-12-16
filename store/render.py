@@ -22,7 +22,7 @@ CHROME_CANDIDATES = [
 
 SLIDES = [
     "01-chats", "02-thread", "03-groups", "04-calls",
-    "05-games", "06-media", "07-search", "08-style",
+    "06-media", "07-search", "08-style",
 ]
 
 

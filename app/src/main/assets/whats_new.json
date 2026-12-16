@@ -1,5 +1,15 @@
 [
   {
+    "version": "1.9",
+    "date": "2026-12-16",
+    "changes": {
+      "Demo": [
+        "FaceTime calls work in the demo: call anyone from a demo chat to try video, audio and screen sharing",
+        "The demo has more call history, and searching for a word now finds it across chats"
+      ]
+    }
+  },
+  {
     "version": "1.8",
     "date": "2026-12-15",
     "changes": {

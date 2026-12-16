@@ -23,7 +23,6 @@ Message and call your friends on iPhone, right from your Android phone.
 - Create and manage group chats: name them, add and remove people
 - Call your friends on FaceTime, with voice or video
 - Answer FaceTime calls and join group calls already in progress
-- Play turn-based games with friends inside the chat
 - Sync your older messages from iCloud
 - Search every chat and export transcripts
 - Pin your favourite conversations
@@ -49,7 +48,7 @@ iMessage on Android. Requires a Mac for setup.
 
 ## Release notes (first release)
 
-First release on Google Play: iMessage chats, groups, FaceTime calls, games and iCloud message sync.
+First release on Google Play: iMessage chats, groups, FaceTime calls and iCloud message sync.
 
 ## Store settings
 
@@ -71,5 +70,5 @@ First release on Google Play: iMessage chats, groups, FaceTime calls, games and 
 ## Updating the screenshots
 
 Save each phone screenshot as `shots/<id>.png`: `01-chats`, `02-thread`, `03-groups`, `04-calls`,
-`05-games`, `06-media`, `07-search`, `08-style`. Then run `python render.py screens`. A slide with
+`06-media`, `07-search`, `08-style`. Then run `python render.py screens`. A slide with
 no screenshot yet shows its dashed placeholder. Headlines and captions live in `src/screenshot.html`.

@@ -103,7 +103,7 @@ object DemoData {
         bookClub(chats, now - 3 * DAY)
         nina(chats, now - 2 * DAY)
         leoChat(chats, now - DAY - 3 * HOUR)
-        samChat(chats, now - 20 * HOUR, media)
+        samChat(chats, now - 20 * HOUR)
         momChat(chats, now - 6 * HOUR)
         priyaChat(chats, now - 3 * HOUR, media)
         jordanChat(chats, now - 90 * MINUTE)
@@ -243,26 +243,12 @@ object DemoData {
         chats.toggleReaction(mom.handle, "m-mom-3", "❤️", com.ruskcoder.messages.data.model.LOCAL_SENDER)
     }
 
-    private suspend fun samChat(chats: ChatRepository, start: Long, media: DemoMedia) {
+    private suspend fun samChat(chats: ChatRepository, start: Long) {
         val t = Clock(start)
         val list = listOf(
-            text("m-sam-1", "rematch?? I want my title back", mine = false, at = t.next(0)),
-            Message.AttachmentMessage(
-                id = "m-sam-2",
-                mine = true,
-                time = formatClock(t.peek()),
-                createdAt = t.next(2),
-                status = DeliveryStatus.DELIVERED,
-                attachment = Attachment.GameInvite(
-                    gameId = "pool",
-                    gameName = "8 Ball",
-                    sessionId = "demo-session-pool",
-                    caption = "8 Ball",
-                    subcaption = "Your move",
-                    previewPath = media.pool,
-                ),
-            ),
-            text("m-sam-3", "you're going down 🎱", mine = false, at = t.next(1)),
+            text("m-sam-1", "rematch at the court saturday? I want my title back", mine = false, at = t.next(0)),
+            text("m-sam-2", "loser buys coffee \u2615", mine = true, at = t.next(2), status = DeliveryStatus.DELIVERED),
+            text("m-sam-3", "you're going down 🏀", mine = false, at = t.next(1)),
         )
         write(chats, sam.identity, list, unread = false)
     }
@@ -379,7 +365,6 @@ private class DemoMedia(context: Context) {
     val city = Attachment.Image(uri = file("city.jpg").toUri().toString(), width = W, height = H)
     val ramen = Attachment.Image(uri = file("ramen.jpg").toUri().toString(), width = W, height = W)
     val voice: String = file("voice.wav").toUri().toString()
-    val pool: String = file("pool.png").path
 
     private fun file(name: String) = File(dir, name)
 
@@ -389,7 +374,6 @@ private class DemoMedia(context: Context) {
         scene(file("lake.jpg"), W, H, sky = intArrayOf(0xFF7FB8E8.toInt(), 0xFFBFE0F5.toInt(), 0xFFEAF6FF.toInt()), sun = 0xFFFFFFFF.toInt(), hills = intArrayOf(0xFF5D7C9A.toInt(), 0xFF2F5B45.toInt()), water = true)
         scene(file("city.jpg"), W, H, sky = intArrayOf(0xFF0B1230.toInt(), 0xFF1E2F6B.toInt(), 0xFF5A3F8C.toInt()), sun = 0xFFF5F1D8.toInt(), hills = intArrayOf(0xFF151A33.toInt(), 0xFF0A0D1C.toInt()), water = false, city = true)
         bowl(file("ramen.jpg"))
-        poolTable(file("pool.png"))
         writeVoice(file("voice.wav"))
     }
 
@@ -500,40 +484,6 @@ private class DemoMedia(context: Context) {
         p.color = 0xFF1B2A1B.toInt()
         c.drawRect(cx - r * 0.05f, cx - r * 0.7f, cx + r * 0.2f, cx - r * 0.35f, p)
         save(bmp, out)
-    }
-
-    /** A rack of pool balls on green felt, for the 8 Ball invite's tile. */
-    private fun poolTable(out: File) {
-        val size = 600
-        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-        val c = Canvas(bmp)
-        val p = Paint(Paint.ANTI_ALIAS_FLAG)
-        p.shader = RadialGradient(size / 2f, size / 2f, size * 0.75f, intArrayOf(0xFF1F9D55.toInt(), 0xFF0B5A2E.toInt()), null, Shader.TileMode.CLAMP)
-        c.drawRect(0f, 0f, size.toFloat(), size.toFloat(), p)
-        p.shader = null
-        val colors = intArrayOf(
-            0xFFF6C531.toInt(), 0xFF1F4FD1.toInt(), 0xFFE03A3A.toInt(), 0xFF6A2FB5.toInt(), 0xFF111111.toInt(),
-            0xFFF07F1D.toInt(), 0xFF138A45.toInt(), 0xFF8A1E2B.toInt(), 0xFFF6C531.toInt(), 0xFF1F4FD1.toInt(),
-            0xFFE03A3A.toInt(), 0xFF6A2FB5.toInt(), 0xFFF07F1D.toInt(), 0xFF138A45.toInt(), 0xFF8A1E2B.toInt(),
-        )
-        val r = 34f
-        val apexX = size * 0.5f
-        val apexY = size * 0.5f
-        var k = 0
-        for (row in 0 until 5) {
-            for (i in 0..row) {
-                val x = apexX + row * r * 1.75f
-                val y = apexY + (i - row / 2f) * r * 2.02f
-                p.color = colors[k++]
-                c.drawCircle(x, y, r, p)
-                p.color = 0xFFFFFFFF.toInt()
-                c.drawCircle(x - r * 0.15f, y - r * 0.15f, r * 0.42f, p)
-            }
-        }
-        p.color = 0xFFF7F3E8.toInt()
-        c.drawCircle(size * 0.18f, size * 0.5f, r, p)
-        FileOutputStream(out).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
-        bmp.recycle()
     }
 
     private fun save(bmp: Bitmap, out: File) {

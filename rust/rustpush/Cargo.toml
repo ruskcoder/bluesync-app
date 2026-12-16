@@ -7,7 +7,8 @@ edition = "2021"
 remote-anisette-v3 = ["omnisette/remote-anisette-v3", "icloud_auth/remote-anisette-v3"]
 remote-clearadi = ["omnisette/remote-clearadi", "icloud_auth/remote-clearadi"]
 macos-validation-data = ["dep:open-absinthe"]
-# Compiles the closed-source validation backend into open-absinthe. Needs the `private/` checkout.
+# Compiles the on-device validation backend into open-absinthe. Needs Apple's IMDAppleServices.x86_64
+# in open-absinthe/ (gitignored, supplied at build time).
 native-nac = ["macos-validation-data", "open-absinthe/emulator"]
 default = ["macos-validation-data"]
 

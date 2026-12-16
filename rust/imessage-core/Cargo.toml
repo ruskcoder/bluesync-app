@@ -34,8 +34,8 @@ openssl = { version = "0.10.56", features = ["vendored"] }
 aes-gcm = "0.10.3"
 
 [features]
-# Computes Mac validation data on the device. Needs the closed-source backend in `private/` at the
-# repository root, and a prebuilt libunicorn.so; Gradle turns it on when that checkout is present.
+# Computes Mac validation data on the device. Needs Apple's IMDAppleServices.x86_64 in
+# rustpush/open-absinthe/ and a prebuilt libunicorn.so; Gradle turns it on when the binary is present.
 native-nac = ["rustpush/native-nac"]
 
 [patch.crates-io]

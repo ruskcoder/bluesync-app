@@ -36,7 +36,7 @@ android {
         // CI passes a monotonically increasing code (the run number) so every upload to Play is
         // accepted; local builds keep 1.
         versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 1
-        versionName = (project.findProperty("versionName") as String?) ?: "1.6"
+        versionName = (project.findProperty("versionName") as String?) ?: "1.7"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -156,12 +156,15 @@ val rustAbiTriples = mapOf(
 )
 
 val jniLibsDir = layout.projectDirectory.dir("src/main/jniLibs")
-// Computing Mac validation data on the device needs a closed-source backend that is not part of this
-// repository. When its checkout is present at `private/`, the Rust core is built with it
-// (`--features native-nac`); otherwise the core is built against the public stub, and registering
-// takes a validation relay code.
-val privateNacDir = rootProject.layout.projectDirectory.dir("private/open-absinthe").asFile
-val nativeNac = File(privateNacDir, "src/emulator.rs").isFile
+// Computing Mac validation data on the device runs Apple's IMDAppleServices binary in an emulator.
+// That binary is Apple's copyright and not part of this repository. When it is present at
+// rust/rustpush/open-absinthe/IMDAppleServices.x86_64, the Rust core is built with the backend
+// (`--features native-nac`); otherwise it is built against the stub, and registering takes a
+// validation relay code. `-PnativeNac=false` forces the stub even when the binary is there.
+val imdAppleServices = rootProject.layout.projectDirectory
+    .file("rust/rustpush/open-absinthe/IMDAppleServices.x86_64").asFile
+val nativeNac = imdAppleServices.isFile &&
+    (providers.gradleProperty("nativeNac").orNull?.toBoolean() ?: true)
 
 // The backend links Unicorn dynamically, because its QEMU-derived C core must be configured with the
 // NDK toolchain directly. A matching prebuilt is required for every requested ABI; fail during
@@ -289,7 +292,7 @@ val cargoBuildRust by tasks.registering(Exec::class) {
     )
     inputs.property("nativeNac", nativeNac)
     if (nativeNac) {
-        inputs.files(fileTree(privateNacDir) { exclude("**/target/**") })
+        inputs.file(imdAppleServices)
         inputs.files(rustAbis.map { File(jniLibsDir.asFile, "$it/libunicorn.so") })
     }
     outputs.dir(jniLibsDir)

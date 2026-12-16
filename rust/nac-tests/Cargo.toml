@@ -1,0 +1,23 @@
+[package]
+name = "nac-tests"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Hosts tests/known_identity.rs, kept out of open-absinthe so its network dev-dependencies never reach
+# the app's dependency graph. Needs IMDAppleServices.x86_64 in rust/rustpush/open-absinthe/. Run from
+# this directory:
+#
+#   UNICORN_LIB_DIR=<dir containing unicorn.lib/.dll> cargo test --test known_identity -- --nocapture
+
+[dependencies]
+open-absinthe = { path = "../rustpush/open-absinthe", features = ["emulator"] }
+
+[dev-dependencies]
+# Talks to Apple's two unauthenticated validation endpoints.
+ureq = { version = "2", default-features = false, features = ["native-tls"] }
+native-tls = "0.2"
+plist = "1.7"
+
+[patch.crates-io]
+unicorn-engine-sys = { path = "../vendor/unicorn-engine-sys" }

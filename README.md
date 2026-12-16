@@ -13,10 +13,12 @@ it can stop working whenever Apple changes its services.
 
 Apple only registers a client that presents validation data derived from genuine Apple hardware.
 The component that computes that data on the phone, from a Mac's identifiers scanned once, is
-**closed source and not in this repository**. `open-absinthe` under `rust/` is its public interface
-with a stub behind it.
+`open-absinthe` under `rust/rustpush/`: it runs Apple's `IMDAppleServices` binary in an x86 emulator.
+Its source is here; **the binary is Apple's and is not**, and neither are the FairPlay certificates
+rustpush signs in with. Without the binary, `open-absinthe` builds as a stub
+([docs/NAC_ANDROID_PORT.md](docs/NAC_ANDROID_PORT.md) explains how the backend works).
 
-A build made from these sources therefore compiles, runs, and does everything else, but cannot
+A build made from these sources alone therefore compiles, runs, and does everything else, but cannot
 validate by itself: it registers through a **validation relay code** instead, which points at an
 agent on a Mac or iPhone that produces validation data on request. See
 [docs/IMESSAGE_SETUP.md](docs/IMESSAGE_SETUP.md).
@@ -52,7 +54,8 @@ under `rust/`, rebuild it explicitly:
 | --- | --- |
 | `app/` | The Android app. |
 | `rust/imessage-core/` | The UniFFI layer the app calls into. |
-| `rust/` | The Rust protocol core, including `open-absinthe`, the validation interface, stubbed. |
+| `rust/` | The Rust protocol core, including `open-absinthe`, the on-device validation backend. |
+| `rust/nac-tests/` | Checks the validation backend against a published reference identity. |
 | `docs/` | Setup guide and the implementation plan. |
 
 ## Credits

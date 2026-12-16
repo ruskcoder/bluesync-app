@@ -11,5 +11,6 @@
 /hwconfig.plist
 /anisette_test
 /certs/fairplay/*
+/open-absinthe/IMDAppleServices*
 /keystore/target
 /certs/legacy-fairplay/

@@ -22,22 +22,18 @@ jobs:
         with:
           submodules: recursive
 
-      # The closed-source validation backend. `private/` is gitignored here; Gradle builds with
-      # --features native-nac when it is present, and needs the prebuilt libunicorn.so per ABI.
-      - name: Check out the private backend
+      # The private build inputs: Apple's IMDAppleServices binary, the FairPlay certs and the prebuilt
+      # libunicorn.so per ABI. The backend's source is in this repository; these files are not, and
+      # stay gitignored here. With the binary in place Gradle builds with --features native-nac.
+      - name: Check out the private build inputs
         uses: actions/checkout@v4
         with:
           repository: ruskcoder/bluesync-private
           ssh-key: ${{ secrets.PRIVATE_DEPLOY_KEY }}
           path: private
 
-      # Prebuilt libunicorn per ABI, and the FairPlay certs that rustpush embeds at compile time
-      # (gitignored in the public tree).
       - name: Install private build inputs
-        run: |
-          mkdir -p app/src/main/jniLibs rust/rustpush/certs
-          cp -r private/prebuilt/* app/src/main/jniLibs/
-          cp -r private/rustpush-certs/fairplay rust/rustpush/certs/
+        run: sh scripts/install-private.sh private
 
       - uses: actions/setup-java@v4
         with:

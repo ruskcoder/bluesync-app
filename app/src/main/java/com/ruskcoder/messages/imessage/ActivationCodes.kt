@@ -23,8 +23,8 @@ import kotlinx.serialization.json.jsonPrimitive
  *
  * An **activation code** carries a Mac's identifiers, which are stored on this device; validation
  * data is then computed locally from them, so the Mac is never contacted again and need not even be
- * switched on. That local computation lives in OpenAbsinthe, which is closed source — a build
- * without it can accept these codes but cannot sign in with one.
+ * switched on. That local computation lives in OpenAbsinthe, which needs Apple's IMDAppleServices
+ * binary at build time — a build without it can accept these codes but cannot sign in with one.
  *
  * A **relay code** points at an agent running on someone's Mac or iPhone that will produce
  * validation data on request. Nothing is computed here, so no OpenAbsinthe is involved, but the

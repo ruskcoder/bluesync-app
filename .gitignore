@@ -39,9 +39,11 @@ app/src/main/jniLibs/**/*.so
 # Graphify knowledge graph builder output (large intermediate files)
 /graphify-out/
 
-# The closed-source validation backend: its own private repository, checked out here. Never part
-# of this one. See rust/rustpush/open-absinthe/README.md and scripts/check-no-private.sh.
+# Build inputs that must never be published: Apple's IMDAppleServices binary, the FairPlay certs and
+# the prebuilt libunicorn.so. They live in the private bluesync-private repository, checked out here
+# and copied into place at build time. See scripts/check-no-private.sh.
 /private/
+/rust/rustpush/open-absinthe/IMDAppleServices*
 
 # Claude Code session state.
 /.claude/

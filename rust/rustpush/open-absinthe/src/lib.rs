@@ -2,10 +2,10 @@ use std::{error::Error, fmt::Display};
 
 pub mod nac;
 
-// The real backend. Closed source: it is compiled from a `private/` checkout at the repository
-// root when the `emulator` feature is on, and absent otherwise.
+// The real backend: runs Apple's `IMDAppleServices` in an x86 emulator. Compiled only with the
+// `emulator` feature, which also needs that binary at `open-absinthe/IMDAppleServices.x86_64`
+// (Apple's copyright, so gitignored and supplied at build time).
 #[cfg(feature = "emulator")]
-#[path = "../../../../private/open-absinthe/src/emulator.rs"]
 mod emulator;
 
 #[derive(Debug)]

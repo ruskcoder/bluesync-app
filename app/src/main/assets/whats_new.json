@@ -1,5 +1,14 @@
 [
   {
+    "version": "1.7",
+    "date": "2026-12-15",
+    "changes": {
+      "Open source": [
+        "The code that sets up iMessage on your phone from a Mac's QR code is now part of the open source project"
+      ]
+    }
+  },
+  {
     "version": "1.6",
     "date": "2026-12-15",
     "changes": {

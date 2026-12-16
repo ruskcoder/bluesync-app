@@ -420,7 +420,11 @@ fun MessagesNavGraph(container: AppContainer, navController: NavHostController =
                     backupManager = container.backupManager,
                     onBack = navController::popBackStack,
                 )
-                "help" -> HelpScreen(onBack = navController::popBackStack)
+                "help" -> HelpScreen(
+                    onOpenLicenses = { navController.navigate(Routes.settingsPage("licenses")) },
+                    onBack = navController::popBackStack,
+                )
+                "licenses" -> com.ruskcoder.messages.ui.screens.settings.LicensesScreen(onBack = navController::popBackStack)
                 "whatsnew" -> com.ruskcoder.messages.ui.screens.settings.WhatsNewScreen(
                     settingsRepository = container.settingsRepository,
                     onBack = navController::popBackStack,

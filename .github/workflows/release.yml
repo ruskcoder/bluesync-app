@@ -62,11 +62,14 @@ jobs:
             rust/imessage-core
             rust/uniffi-bindgen
 
-      - name: Install cargo-ndk and protoc
-        run: |
-          cargo install cargo-ndk --locked
-          sudo apt-get update
-          sudo apt-get install -y protobuf-compiler
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      # Not from apt: the 2026-12-07 runner image ships without the Ubuntu archive in its apt
+      # sources, so protobuf-compiler can't be found there.
+      - uses: arduino/setup-protoc@v3
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
 
       - uses: gradle/actions/setup-gradle@v4
 

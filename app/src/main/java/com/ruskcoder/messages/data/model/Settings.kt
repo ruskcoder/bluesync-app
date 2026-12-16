@@ -5,8 +5,17 @@ import kotlinx.serialization.Serializable
 
 enum class ThemeMode { LIGHT, DARK }
 
-/** Message bubble shape + chat wallpaper. */
-enum class BubbleStyle { WHATSAPP, GOOGLE, APPLE }
+/**
+ * Message bubble shape + chat wallpaper.
+ *
+ * The constants keep the names they were stored under; [label] is what people see, and names no
+ * company, so the store listing and the app don't show other companies' trademarks.
+ */
+enum class BubbleStyle(val label: String) {
+    WHATSAPP("Compact"),
+    GOOGLE("Rounded"),
+    APPLE("Glass"),
+}
 
 /** The composer only has two looks: the Material bar and the translucent Apple one. */
 enum class SendBarStyle { GOOGLE, APPLE }
@@ -140,6 +149,11 @@ data class Settings(
      */
     val profileName: String = "",
     val profilePhotoUri: String? = null,
+    /**
+     * Opened with "Try without signing in": the inbox holds made-up conversations and nothing
+     * talks to Apple. See [com.ruskcoder.messages.data.demo.DemoData].
+     */
+    val demoMode: Boolean = false,
     val mode: ThemeMode = ThemeMode.DARK,
     val materialYou: Boolean = false,
     val bubbleType: BubbleStyle = BubbleStyle.GOOGLE,

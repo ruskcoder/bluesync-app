@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="common.css">
+<style>
+  body { position: relative; }
+
+  .blob {
+    position: absolute;
+    width: 1100px;
+    height: 1100px;
+    left: -10px;
+    top: 760px;
+    border-radius: 50%;
+    background: var(--accent);
+    opacity: 0.08;
+  }
+
+  .head {
+    position: absolute;
+    left: 90px;
+    right: 90px;
+    top: 120px;
+    text-align: center;
+  }
+  .brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 14px;
+    margin-bottom: 40px;
+  }
+  .brand[hidden] { display: none; }
+  .brand img { height: 64px; }
+  .brand .wordmark { font-size: 54px; }
+
+  h1 {
+    font-size: 92px;
+    font-weight: 700;
+    line-height: 1.04;
+    letter-spacing: -0.03em;
+  }
+  h1 em { font-style: normal; color: var(--accent); }
+  p {
+    margin-top: 28px;
+    font-size: 38px;
+    font-weight: 400;
+    line-height: 1.35;
+    color: var(--muted);
+  }
+
+  /* Phone: dark bezel, bleeds off the bottom edge. */
+  .phone {
+    position: absolute;
+    left: 50%;
+    width: 800px;
+    margin-left: -400px;
+    top: var(--phone-top);
+    height: 1760px;
+    background: #0B1220;
+    border-radius: 96px;
+    padding: 22px;
+  }
+  .screen {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    border-radius: 76px;
+    overflow: hidden;
+    background: #fff;
+  }
+  .screen img {
+    display: block;
+    width: 100%;
+    height: auto;
+    /* Hide the phone's own status bar (≈4% of a 1080-wide capture), so stray icons don't show. */
+    margin-top: -9%;
+  }
+
+  /* Shown until a real screenshot exists in ../shots/<id>.png */
+  .placeholder {
+    position: absolute;
+    inset: 28px;
+    border-radius: 56px;
+    border: 6px dashed var(--accent);
+    background: color-mix(in srgb, var(--accent) 6%, white);
+    display: none;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-start;
+    padding-top: 340px;
+    gap: 18px;
+    text-align: center;
+    color: var(--accent);
+  }
+  .placeholder .k { font-size: 30px; font-weight: 600; letter-spacing: 0.12em; text-transform: uppercase; opacity: 0.7; }
+  .placeholder .t { font-size: 52px; font-weight: 700; }
+  .placeholder .f { font-size: 28px; font-weight: 400; color: var(--muted); }
+  .missing .placeholder { display: flex; }
+  .missing img { display: none; }
+</style>
+</head>
+<body>
+  <div class="blob"></div>
+  <div class="head">
+    <div class="brand" id="brand" hidden>
+      <img src="mark.svg" alt="">
+      <div class="wordmark"><span class="b">Blue</span><span class="s">Sync</span></div>
+    </div>
+    <h1 id="title"></h1>
+    <p id="sub"></p>
+  </div>
+  <div class="phone">
+    <div class="screen" id="screen">
+      <img id="shot" alt="">
+      <div class="placeholder">
+        <div class="k">Screenshot</div>
+        <div class="t" id="ph"></div>
+        <div class="f" id="phf"></div>
+      </div>
+    </div>
+  </div>
+
+<script>
+  const SLIDES = {
+    "01-chats":  { accent: "blue",  brand: true, title: "iMessage,<br><em>on Android.</em>", sub: "Chat with your iPhone friends in blue bubbles.", ph: "Chats list" },
+    "02-thread": { accent: "green", title: "Reply, react,<br><em>edit, unsend.</em>", sub: "Tapbacks, read receipts and typing indicators, all there.", ph: "A conversation" },
+    "03-groups": { accent: "blue",  title: "Join iPhone<br><em>group chats.</em>", sub: "Name them, add people, tap anyone to message or call.", ph: "A group chat" },
+    "04-calls":  { accent: "green", title: "Join<br><em>FaceTime calls.</em>", sub: "Voice and video with iPhones, group calls included.", ph: "A FaceTime call" },
+    "05-games":  { accent: "blue",  title: "Play games<br><em>in the chat.</em>", sub: "Turn-based games with friends, right in the conversation.", ph: "A game in a chat" },
+    "06-media":  { accent: "green", title: "Photos, videos,<br><em>voice notes.</em>", sub: "Share anything, from Genmoji to full albums.", ph: "Photos & a voice message" },
+    "07-search": { accent: "blue",  title: "Find<br><em>any message.</em>", sub: "Search every chat and jump straight to the match.", ph: "Search results" },
+    "08-style":  { accent: "green", title: "Make it<br><em>yours.</em>", sub: "Themes, bubble styles and wallpapers for every chat.", ph: "Appearance settings" }
+  };
+
+  const id = new URLSearchParams(location.search).get("id") || "01-chats";
+  const s = SLIDES[id];
+  const root = document.documentElement;
+  root.style.setProperty("--accent", `var(--${s.accent})`);
+  root.style.setProperty("--phone-top", s.brand ? "620px" : "560px");
+  document.getElementById("brand").hidden = !s.brand;
+  document.getElementById("title").innerHTML = s.title;
+  document.getElementById("sub").textContent = s.sub;
+  document.getElementById("ph").textContent = s.ph;
+  document.getElementById("phf").textContent = `store/shots/${id}.png`;
+
+  const screen = document.getElementById("screen");
+  const img = document.getElementById("shot");
+  img.onerror = () => screen.classList.add("missing");
+  img.src = `../shots/${id}.png`;
+</script>
+</body>
+</html>

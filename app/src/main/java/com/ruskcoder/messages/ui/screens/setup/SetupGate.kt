@@ -23,6 +23,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.ruskcoder.messages.AppContainer
+import com.ruskcoder.messages.data.demo.DemoData
+import androidx.compose.runtime.collectAsState
+import kotlinx.coroutines.launch
 import com.ruskcoder.messages.imessage.PushService
 import com.ruskcoder.messages.permissions.rememberBatteryExemption
 import com.ruskcoder.messages.permissions.rememberPermissionState
@@ -52,6 +55,8 @@ fun SetupGate(container: AppContainer) {
     // Null while the answer is still being read off disk, so neither branch flashes first.
     var registered by remember { mutableStateOf<Boolean?>(null) }
     var skipped by remember { mutableStateOf(false) }
+    var startingDemo by remember { mutableStateOf(false) }
+    val demoMode = container.settingsRepository.settings.collectAsState().value.demoMode
 
     LaunchedEffect(Unit) {
         registered = runCatching { container.imessageService.isRegistered() }.getOrDefault(false)
@@ -88,7 +93,7 @@ fun SetupGate(container: AppContainer) {
     when {
         registered == null -> Loading()
 
-        registered == true || skipped -> MessagesNavGraph(container = container)
+        registered == true || skipped || demoMode -> MessagesNavGraph(container = container)
 
         else -> Column(Modifier.fillMaxSize()) {
             Column(Modifier.weight(1f)) {
@@ -96,14 +101,33 @@ fun SetupGate(container: AppContainer) {
                     service = container.imessageService,
                     backupManager = container.backupManager,
                     scope = scope,
-                    onFinished = { registered = true },
+                    onFinished = {
+                        registered = true
+                        // A real account replaces the made-up one; its chats would sit among the
+                        // real ones looking like people you know.
+                        if (demoMode) {
+                            scope.launch {
+                                DemoData.clear(context, container.chatRepository, container.settingsRepository)
+                            }
+                        }
+                    },
                 )
             }
+            // Demo mode: made-up chats, no Apple Account and nothing sent anywhere, so someone
+            // without a Mac to hand can see the app, and a reviewer can get past setup.
             TextButton(
-                onClick = { skipped = true },
+                onClick = {
+                    startingDemo = true
+                    scope.launch {
+                        runCatching { DemoData.seed(context, container.chatRepository, container.settingsRepository) }
+                        skipped = true
+                        startingDemo = false
+                    }
+                },
+                enabled = !startingDemo,
                 modifier = Modifier.align(Alignment.CenterHorizontally),
             ) {
-                Text("Skip for now")
+                Text("Try without signing in")
             }
             Spacer(Modifier.height(8.dp))
         }

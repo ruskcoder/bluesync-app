@@ -1,5 +1,22 @@
 [
   {
+    "version": "1.6",
+    "date": "2026-12-15",
+    "changes": {
+      "Help": [
+        "New Open source licenses page lists every library the app is built on, with its license",
+        "The License and support links now go to the BlueSync project"
+      ],
+      "Setup": [
+        "Try without signing in opens a demo with sample chats, so you can look around before connecting a Mac",
+        "Setting up your account afterwards clears the demo chats"
+      ],
+      "Appearance": [
+        "Bubble styles are now called Compact, Rounded and Glass"
+      ]
+    }
+  },
+  {
     "version": "1.5",
     "date": "2026-12-10",
     "changes": {

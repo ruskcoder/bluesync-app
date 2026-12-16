@@ -6,6 +6,7 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
+import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.QuestionAnswer
@@ -21,14 +22,14 @@ import com.ruskcoder.messages.ui.components.settings.SettingsGroup
 import com.ruskcoder.messages.ui.components.settings.SettingsPage
 import com.ruskcoder.messages.ui.components.settings.SettingsRow
 
-/** Where the two support rows go. */
-private const val HELP_URL = "https://github.com/ruskcoder/messages"
-private const val TERMS_URL = "https://github.com/ruskcoder/messages/blob/main/LICENSE"
-private const val CONTACT_URL = "https://github.com/ruskcoder/messages/issues/new"
+/** Where the support and license rows go. */
+private const val HELP_URL = "https://github.com/ruskcoder/bluesync-app"
+private const val LICENSE_URL = "https://github.com/ruskcoder/bluesync-app/blob/main/LICENSE"
+private const val CONTACT_URL = "https://github.com/ruskcoder/bluesync-app/issues/new"
 
 /** Ported from `settings/help.tsx`. Every row here opens something real. */
 @Composable
-fun HelpScreen(onBack: () -> Unit) {
+fun HelpScreen(onOpenLicenses: () -> Unit, onBack: () -> Unit) {
     val context = LocalContext.current
     val version = runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "1.0.0"
 
@@ -66,11 +67,18 @@ fun HelpScreen(onBack: () -> Unit) {
         SettingsGroup(
             title = "About",
         ) {
+            // The repository's license. There is no privacy policy yet, so the row no longer claims one.
             SettingsRow(
                 icon = Icons.Outlined.Description,
-                title = "Terms and Privacy Policy",
+                title = "License",
                 chevron = true,
-                onClick = { open(TERMS_URL) },
+                onClick = { open(LICENSE_URL) },
+            )
+            SettingsRow(
+                icon = Icons.Outlined.Code,
+                title = "Open source licenses",
+                chevron = true,
+                onClick = onOpenLicenses,
             )
             SettingsRow(
                 icon = Icons.Outlined.Info,

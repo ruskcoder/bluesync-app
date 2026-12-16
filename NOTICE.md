@@ -41,3 +41,10 @@ git show v1-final-agpl:app/src/main/res/drawable/<name> > app/src/main/assets/ga
 | `game_posters/darts.png` | `res/drawable/darts.png` |
 
 The same rule the pigeon project records in its own `NOTICE.md` applies here.
+
+## Open source licenses in the app
+
+Settings → Help → Open source licenses shows every third-party component the app ships, with its
+license text. The Gradle libraries are collected at build time by the AboutLibraries plugin. The
+Rust crates and the C libraries built beside them come from `app/src/main/assets/licenses/rust.json`,
+which is generated: run `python scripts/gen-rust-licenses.py` after changing a Rust dependency.

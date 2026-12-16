@@ -8,6 +8,7 @@ plugins {
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.ksp)
+    alias(libs.plugins.aboutlibraries)
 }
 
 /**
@@ -35,7 +36,7 @@ android {
         // CI passes a monotonically increasing code (the run number) so every upload to Play is
         // accepted; local builds keep 1.
         versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 1
-        versionName = (project.findProperty("versionName") as String?) ?: "1.5"
+        versionName = (project.findProperty("versionName") as String?) ?: "1.6"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -80,6 +81,13 @@ android {
                     files.add(file("proguard-rules.pro"))
                 }
             }
+        }
+        // The release build under its own package and name, so it installs beside the real app.
+        // For trying demo mode and taking store screenshots without touching a signed-in install.
+        create("demo") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".demo"
+            matchingFallbacks += listOf("release")
         }
     }
     compileOptions {

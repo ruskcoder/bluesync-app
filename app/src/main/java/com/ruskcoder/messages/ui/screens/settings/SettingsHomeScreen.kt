@@ -168,7 +168,7 @@ fun SettingsHomeScreen(
                 onClick = {
                     val share = Intent(Intent.ACTION_SEND).apply {
                         type = "text/plain"
-                        putExtra(Intent.EXTRA_TEXT, "Try Messages: https://github.com/ruskcoder/messages")
+                        putExtra(Intent.EXTRA_TEXT, "Try BlueSync: https://github.com/ruskcoder/bluesync-app")
                     }
                     context.startActivity(Intent.createChooser(share, "Invite a friend"))
                 },

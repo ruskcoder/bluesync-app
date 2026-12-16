@@ -77,12 +77,12 @@ fun AppearanceScreen(settingsRepository: SettingsRepository, onBack: () -> Unit)
 
         // One choice, not two. The bar that came with each style used to be its own setting,
         // which offered six combinations of which four are simply mismatched — and nothing about
-        // picking Apple bubbles suggests you then want a Material bar under them.
+        // picking Glass bubbles suggests you then want a Material bar under them.
         SettingsGroup(title = "Style") {
             SettingsSegmented(
                 options = listOf(BubbleStyle.WHATSAPP, BubbleStyle.GOOGLE, BubbleStyle.APPLE),
                 selected = settings.bubbleType,
-                label = { it.name.lowercase().replaceFirstChar(Char::uppercase) },
+                label = { it.label },
                 onSelect = { style -> settingsRepository.update { it.copy(bubbleType = style) } },
             )
         }

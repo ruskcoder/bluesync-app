@@ -1,5 +1,14 @@
 [
   {
+    "version": "1.8",
+    "date": "2026-12-15",
+    "changes": {
+      "Apple Account": [
+        "Fixed signing in to Apple failing with a certificate error, so setting up your Apple Account works again"
+      ]
+    }
+  },
+  {
     "version": "1.7",
     "date": "2026-12-15",
     "changes": {

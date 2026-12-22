@@ -1156,8 +1156,8 @@ impl Session {
         chat
     }
 
-    /// Acknowledge a successfully decrypted inbound message before exposing it to Kotlin.
-    async fn acknowledge(&self, client: &rustpush::IMClient, inst: &MessageInst) -> Result<()> {
+    /// Acknowledge a successfully decrypted inbound message.
+    async fn acknowledge(client: &rustpush::IMClient, inst: &MessageInst) -> Result<()> {
         if let Some(context) = &inst.certified_context {
             client
                 .identity
@@ -1300,9 +1300,14 @@ impl Session {
         // Split the guard so the two receivers can be polled together; `select!` needs a distinct
         // mutable borrow of each, which it cannot get through the guard itself.
         let Inbox { aps, local } = &mut *inbox;
+        let mut state = self.conn.resource_state.subscribe();
+        let madrid = openssl::sha::sha1(b"com.apple.madrid");
 
         loop {
             tokio::select! {
+                // In order, so that a connection being shut down still gives up what it had already
+                // received: all of it has been acknowledged, and Apple will not send it again.
+                biased;
                 local = local.recv() => return local,
                 aps = aps.recv() => {
                     let message = match aps {
@@ -1316,30 +1321,40 @@ impl Session {
                         Err(broadcast::error::RecvError::Closed) => return None,
                     };
 
-                    if let Some(sign_in) = self.sign_in_event(message.clone()).await {
-                        return Some(sign_in);
-                    }
+                    // Everything below that is not the message client can wait on the network or on
+                    // a lock held across it, and none of it is ever carried on the messages topic.
+                    let is_message = matches!(&message, APSMessage::Notification { topic, .. } if *topic == madrid);
 
-                    // The message client has never heard of this topic and would only drop it.
-                    if self.receive_find_my_invite(&client, message.clone()).await {
-                        continue;
-                    }
+                    if !is_message {
+                        if let Some(sign_in) = self.sign_in_event(message.clone()).await {
+                            return Some(sign_in);
+                        }
 
-                    // Presence first, on a clone: a Focus change rides its own encrypted channel
-                    // and the key-sharing that sets that channel up rides IDS topics the message
-                    // client has never heard of. Handed to `client.handle` instead, both would be
-                    // logged as undecryptable and thrown away.
-                    if let Some(status) = self.focus_change(message.clone()).await {
-                        return Some(status);
+                        // The message client has never heard of this topic and would only drop it.
+                        if self.receive_find_my_invite(&client, message.clone()).await {
+                            continue;
+                        }
+
+                        // Presence first, on a clone: a Focus change rides its own encrypted
+                        // channel and the key-sharing that sets that channel up rides IDS topics
+                        // the message client has never heard of. Handed to `client.handle` instead,
+                        // both would be logged as undecryptable and thrown away.
+                        if let Some(status) = self.focus_change(message.clone()).await {
+                            return Some(status);
+                        }
                     }
 
                     match client.handle(message).await {
                         Ok(Some(inst)) => {
-                            // Receipt failures must not hide a message that was already decrypted,
-                            // but they are logged so reconnection/Apple redelivery remains visible.
-                            if let Err(err) = self.acknowledge(&client, &inst).await {
-                                warn!("failed to acknowledge {}: {err}", inst.id);
-                            }
+                            // Never waited for: telling the sender it arrived is a round trip to
+                            // Apple, up to half a minute of one on a bad connection, and the
+                            // notification used to sit behind it.
+                            let (receipts, received) = (client.clone(), inst.clone());
+                            tokio::spawn(async move {
+                                if let Err(err) = Session::acknowledge(&receipts, &received).await {
+                                    warn!("failed to acknowledge {}: {err}", received.id);
+                                }
+                            });
                             let handles = client.identity.get_handles().await;
                             if let Some(event) = to_event(inst, &handles) {
                                 return Some(event);
@@ -1350,6 +1365,7 @@ impl Session {
                         Err(err) => warn!("failed to handle push: {err}"),
                     }
                 }
+                _ = async { let _ = state.wait_for(|state| matches!(state, rustpush::ResourceState::Closed)).await; } => return None,
             }
         }
     }

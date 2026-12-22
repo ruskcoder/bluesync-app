@@ -587,6 +587,16 @@ object CallManager {
          * Until a key frame arrives they are dropped, and one is asked for, while the placeholder shows.
          */
         var awaitingKey: Boolean = true,
+        /**
+         * Waiting since a frame was lost, rather than for a first key frame: a recovery frame
+         * built on a long-term reference will do as well as an IDR.
+         */
+        var awaitingRecovery: Boolean = false,
+        /**
+         * The sender said it stopped this stream. Its picture stays down until a key frame
+         * arrives — a configuration alone, arriving late, would put the old frame back up.
+         */
+        var stalled: Boolean = false,
     )
 
     private class ActiveCall(
@@ -812,11 +822,14 @@ object CallManager {
                     if (stream.off == !on) return@synchronized null
                     stream.off = !on
                     if (!on) {
-                        // What comes after a pause builds on a new key frame, not the old one.
+                        // What comes after a pause builds on a new key frame, not the old one —
+                        // and until it arrives the surface would only show the frame it stopped on.
                         stream.lastKeyFrame = null
                         stream.awaitingKey = true
+                        stream.stalled = true
                     }
-                    on && stream.codec != null
+                    // A stalled stream comes back with its next key frame, not with the word.
+                    on && stream.codec != null && !stream.stalled
                 } ?: continue
                 Log.i(TAG, "remote $source of $participant is ${if (on) "on" else "off"}")
                 if (show) {
@@ -846,12 +859,15 @@ object CallManager {
                 // A fresh configuration means the stream is starting, whatever its group state said.
                 stream.off = false
                 configureDecoder(key, stream)
-            }
-            publishRemote(key, width, height)
+                // A stalled stream waits for a frame to draw: a configuration on its own, arriving
+                // late, would put the old picture back up with nothing following it.
+                !stream.stalled
+            }.let { show -> if (show) publishRemote(key, width, height) }
         }
 
-        override fun onVideoSample(participant: Long, source: VideoSource, data: ByteArray, ptsUs: Long) {
+        override fun onVideoSample(participant: Long, source: VideoSource, data: ByteArray, ptsUs: Long, lost: Boolean, recovers: Boolean) {
             val key = StreamKey(participant, source)
+            var reshow: RemoteStream? = null
             val (decoder, keyFrame) = synchronized(this) {
                 val stream = remote.getOrPut(key) { RemoteStream() }
                 if (stream.codec == null) {
@@ -866,21 +882,49 @@ object CallManager {
                     return
                 }
                 val keyFrame = isKeyFrame(data, stream.codec)
+                if (lost && !keyFrame && !stream.awaitingKey) {
+                    // A frame this one builds on never arrived. Decoding on regardless is what
+                    // turned the picture to blocks for seconds at a time. Ask the sender for its
+                    // recovery frame straight away, as an iPhone does, and hold until it comes.
+                    stream.awaitingKey = true
+                    stream.awaitingRecovery = true
+                    stream.configAskedAt = SystemClock.elapsedRealtime()
+                    Log.i(TAG, "$source of $participant lost a frame; asking for a recovery frame")
+                    transport.requestRemoteKeyFrame(participant, source, recovery = true)
+                    return
+                }
+                if (recovers && stream.awaitingRecovery) {
+                    Log.i(TAG, "$source of $participant recovered on a long-term reference")
+                    stream.awaitingKey = false
+                    stream.awaitingRecovery = false
+                }
                 if (keyFrame) {
                     stream.lastKeyFrame = data to ptsUs
                     stream.awaitingKey = false
+                    stream.awaitingRecovery = false
+                    if (stream.stalled) {
+                        // Frames again, so it is on, whether or not that has been said yet.
+                        stream.stalled = false
+                        stream.off = false
+                        reshow = stream
+                    }
                 } else if (stream.awaitingKey) {
                     val now = SystemClock.elapsedRealtime()
                     if (now - stream.configAskedAt >= CONFIG_RETRY_MS) {
                         stream.configAskedAt = now
+                        // Still nothing to decode from: escalate to an IDR the sender cannot throttle.
                         Log.i(TAG, "$source of $participant: holding delta frames until a key frame")
-                        transport.requestRemoteKeyFrame(participant, source)
+                        transport.requestRemoteKeyFrame(participant, source, recovery = false)
                     }
                     return
                 }
                 (stream.decoder ?: return) to keyFrame
             }
             decoder.decode(data, ptsUs, keyFrame)
+            reshow?.let {
+                Log.i(TAG, "remote $source of $participant is sending again")
+                publishRemote(key, it.width, it.height)
+            }
         }
 
         override fun onVideoRotation(participant: Long, degrees: Int) {

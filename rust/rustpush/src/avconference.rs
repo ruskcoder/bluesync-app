@@ -1599,6 +1599,9 @@ impl IncomingFrameHandler {
         let mut ssrc_state: HashMap<(u32, Option<[u8; 2]>), SSRCState> = HashMap::new();
         let mut ssrc_seq: HashMap<u32, u16> = HashMap::new();
         let mut rtcp_sender: HashMap<u32, u32> = HashMap::new();
+        // Per stream, what each video frame's RTP extension said about it, by RTP timestamp: every
+        // packet of a frame carries the same frame number, so a sample popped later finds its own.
+        let mut frame_info: HashMap<StreamId, BTreeMap<u32, VideoFrameInfo>> = HashMap::new();
         // ssrc to probe_id to probe state
         let mut counter: u32 = 0;
         let mut stat_tracker = RecvStatTracker::new(stats.clone(), audio);
@@ -1733,6 +1736,18 @@ impl IncomingFrameHandler {
 
                     
                     let video_meta = stat_tracker.track(&recv, &header, tracked_packets, &control, &ssrc);
+                    if let Some(FTVideoControlData { frame_sequence_number: Some(sequence), ltr_timestamp, ltr_bits, .. }) = &video_meta {
+                        let frames = frame_info.entry(ssrc.id).or_default();
+                        frames.insert(header.timestamp, VideoFrameInfo {
+                            ssrc: header.ssrc,
+                            sequence: *sequence,
+                            ltr_timestamp: *ltr_timestamp,
+                            ltr_bits: *ltr_bits,
+                        });
+                        while frames.len() > 128 {
+                            frames.pop_first();
+                        }
+                    }
                     
                     let context = ssrc.srtp_contexts.entry(header.ssrc).or_default().get_context_for_mki(mki, || {
                         let mkm = ssrc.mkms.iter().find(|i| &i.mki[..mki.len()] == mki).unwrap();
@@ -1884,6 +1899,7 @@ impl IncomingFrameHandler {
                                     r#type: channel_type,
                                     timestamp: header.timestamp,
                                     prev_dropped: 0,
+                                    video_frame: None,
                                     metadata: HashMap::new(),
                                     camera_meta: video_meta.as_ref().map(|i| i.camera_status),
                                     frame: ChannelFrame::Configuration(config),
@@ -1935,6 +1951,7 @@ impl IncomingFrameHandler {
                                 r#type: channel_type,
                                 timestamp: sample.packet_timestamp,
                                 prev_dropped: sample.prev_dropped_packets.saturating_sub(sample.prev_padding_packets),
+                                video_frame: frame_info.get(&ssrc.id).and_then(|frames| frames.get(&sample.packet_timestamp)).copied(),
                                 metadata: frame_meta,
                                 camera_meta: video_meta.as_ref().map(|i| i.camera_status),
                                 frame: ChannelFrame::Sample(data.to_vec()),
@@ -5472,6 +5489,18 @@ impl ChannelType {
     }
 }
 
+/// What a video frame's RTP extension (`VCMediaControlInfoFaceTimeVideo`) says about it.
+#[derive(Debug, Clone, Copy)]
+pub struct VideoFrameInfo {
+    /// The SSRC it arrived on: frame numbers count per SSRC, and a stream switch starts a new count.
+    pub ssrc: u32,
+    /// The sender's own frame counter. A gap means a whole frame never arrived.
+    pub sequence: u16,
+    /// Set on a frame predicted from a long-term reference: the RTP timestamp of that reference.
+    pub ltr_timestamp: Option<u32>,
+    pub ltr_bits: u8,
+}
+
 #[derive(Debug, Clone)]
 pub struct ChannelMessage {
     pub stream: StreamId,
@@ -5479,6 +5508,8 @@ pub struct ChannelMessage {
     pub r#type: ChannelType,
     pub frame: ChannelFrame,
     pub prev_dropped: u16,
+    /// Set for a video frame whose packets carried the extension.
+    pub video_frame: Option<VideoFrameInfo>,
     pub metadata: HashMap::<&'static str, Vec<u8>>,
     pub camera_meta: Option<FTVideoCameraStatus>,
     pub timestamp: u32,

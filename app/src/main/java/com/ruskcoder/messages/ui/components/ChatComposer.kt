@@ -1308,6 +1308,8 @@ private fun MaterialReplyPerch(
                         text = preview.text,
                         mutedColor = MaterialTheme.colorScheme.onSurfaceVariant,
                         bubbleColor = background,
+                        thumbnail = preview.thumbnail,
+                        video = preview.video,
                     )
                 }
                 Icon(
@@ -1367,7 +1369,7 @@ private fun AppleReplyPerch(preview: ReplyPreview, onCancel: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (mine) cancel()
-        AppleQuotePreview(text = preview.text, quotedMine = mine, onGlass = true)
+        AppleQuotePreview(text = preview.text, quotedMine = mine, onGlass = true, thumbnail = preview.thumbnail, video = preview.video)
         if (!mine) cancel()
     }
 }

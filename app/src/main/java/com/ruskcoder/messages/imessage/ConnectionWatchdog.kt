@@ -54,7 +54,7 @@ class ConnectionWatchdog(context: Context, params: WorkerParameters) : Coroutine
         val downFor = System.currentTimeMillis() - health.since
         if (health.isProblem && health.networkAvailable && downFor > STALE_MS) {
             Log.w(TAG, "disconnected for ${downFor / 1000}s with a network; forcing a reconnect")
-            container.imessageSyncer.reconnect()
+            if (container.imessageSyncer.checkConnection(force = true)) return Result.success()
             ConnectionAlerts.show(
                 context,
                 health.detail?.let { "Can't reach iMessage: $it" }

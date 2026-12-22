@@ -312,7 +312,7 @@ fun WhatsAppBubble(
                             bottom = BodyPaddingBottom,
                         ),
                     ) {
-                        if (replyTo != null) ReplyQuote(replyTo.name, replyTo.text, colors.meta, colors.background)
+                        if (replyTo != null) ReplyQuote(replyTo.name, replyTo.text, colors.meta, colors.background, thumbnail = replyTo.thumbnail, video = replyTo.video)
                         when {
                             audio != null -> VoiceMessage(
                             audio.uri, audio.duration, audio.waveform,

@@ -1,6 +1,11 @@
 package com.ruskcoder.messages.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.ui.layout.ContentScale
+import coil3.compose.AsyncImage
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,6 +56,39 @@ import com.ruskcoder.messages.ui.components.bubbles.useAppleBubbleColors
 import com.ruskcoder.messages.ui.components.bubbles.useAppleGlassFill
 import com.ruskcoder.messages.ui.components.bubbles.useAppleGlassShade
 import kotlin.math.abs
+
+/**
+ * The quoted photo or video, small, in a quote of it: the picture itself says what was answered
+ * far better than the word "Photo" did. A video takes its first frame and a play mark.
+ */
+@Composable
+fun QuoteThumbnail(uri: String, video: Boolean, size: Dp, corner: Dp, modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(RoundedCornerShape(corner))
+            .background(Color.White.copy(alpha = 0.08f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        AsyncImage(
+            model = uri,
+            contentDescription = if (video) "Quoted video" else "Quoted photo",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.matchParentSize(),
+        )
+        if (video) {
+            Box(
+                modifier = Modifier
+                    .size(size * 0.42f)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.45f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(size * 0.3f))
+            }
+        }
+    }
+}
 
 /** The accent WhatsApp/Google use for quoted-reply UI — distinct from the send/bubble green. */
 val ReplyAccent = Color(0xFF8B7FD6)
@@ -110,7 +148,14 @@ private fun quoteRecess(bubbleColor: Color): Color =
  * both rounded ends from the inside; hung outside the clip instead, it overshot them.
  */
 @Composable
-fun ReplyQuote(name: String, text: String, mutedColor: Color, bubbleColor: Color = Color.Transparent) {
+fun ReplyQuote(
+    name: String,
+    text: String,
+    mutedColor: Color,
+    bubbleColor: Color = Color.Transparent,
+    thumbnail: String? = null,
+    video: Boolean = false,
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -123,7 +168,7 @@ fun ReplyQuote(name: String, text: String, mutedColor: Color, bubbleColor: Color
         // kind between it and the clip, which is what lets the rounded corners crop it rather than
         // leaving a sliver of card showing past its ends.
         Box(modifier = Modifier.width(4.dp).fillMaxHeight().background(ReplyAccent))
-        Column(modifier = Modifier.padding(start = 8.dp, end = 10.dp, top = 5.dp, bottom = 5.dp)) {
+        Column(modifier = Modifier.weight(1f).padding(start = 8.dp, end = 10.dp, top = 5.dp, bottom = 5.dp)) {
             Text(
                 name,
                 color = ReplyAccent,
@@ -142,6 +187,8 @@ fun ReplyQuote(name: String, text: String, mutedColor: Color, bubbleColor: Color
                 overflow = TextOverflow.Ellipsis,
             )
         }
+        // WhatsApp's own place for it: against the card's trailing edge, the card's full height.
+        if (thumbnail != null) QuoteThumbnail(thumbnail, video, size = 42.dp, corner = 0.dp)
     }
 }
 
@@ -188,6 +235,8 @@ fun GoogleReplyQuote(
     /** The bubble's radius at this band's own two top corners, so the card can be concentric. */
     topStart: Dp,
     topEnd: Dp,
+    thumbnail: String? = null,
+    video: Boolean = false,
 ) {
     Column(
         modifier = Modifier
@@ -195,7 +244,7 @@ fun GoogleReplyQuote(
             .background(GoogleQuoteBand)
             .padding(GoogleQuoteInset),
     ) {
-        Column(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(
@@ -208,16 +257,23 @@ fun GoogleReplyQuote(
                 )
                 .background(GoogleQuoteCard)
                 .padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(name, color = metaColor, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(
-                text,
-                color = textColor.copy(alpha = 0.85f),
-                fontSize = 13.sp,
-                lineHeight = 16.sp,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(name, color = metaColor, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    text,
+                    color = textColor.copy(alpha = 0.85f),
+                    fontSize = 13.sp,
+                    lineHeight = 16.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (thumbnail != null) {
+                Spacer(modifier = Modifier.width(8.dp))
+                QuoteThumbnail(thumbnail, video, size = 38.dp, corner = 6.dp)
+            }
         }
     }
 }
@@ -404,6 +460,9 @@ fun AppleQuotePreview(
      * gap alone. Two arms on the same connector, visibly different lengths, for no reason on screen.
      */
     onOutlineLayout: ((LayoutCoordinates) -> Unit)? = null,
+    /** The quoted photo or video, drawn small beside the words. */
+    thumbnail: String? = null,
+    video: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     // The words are never the bubble's own colour where that colour is a received bubble's.
@@ -440,14 +499,29 @@ fun AppleQuotePreview(
             .padding(horizontal = QuotePaddingH, vertical = QuotePaddingV),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text,
-            color = label,
-            maxLines = 3,
-            overflow = TextOverflow.Ellipsis,
-            fontSize = QUOTE_FONT.sp,
-            lineHeight = QUOTE_LINE.sp,
-        )
+        if (thumbnail == null) {
+            Text(
+                text,
+                color = label,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+                fontSize = QUOTE_FONT.sp,
+                lineHeight = QUOTE_LINE.sp,
+            )
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                QuoteThumbnail(thumbnail, video, size = 34.dp, corner = 6.dp)
+                Spacer(modifier = Modifier.width(7.dp))
+                Text(
+                    text,
+                    color = label,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    fontSize = QUOTE_FONT.sp,
+                    lineHeight = QUOTE_LINE.sp,
+                )
+            }
+        }
     }
 }
 

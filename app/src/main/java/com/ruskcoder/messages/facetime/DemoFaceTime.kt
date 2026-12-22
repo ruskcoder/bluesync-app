@@ -68,7 +68,7 @@ private class DemoCallTransport(override val remoteHandles: List<String>) : Call
     override fun setScreenEnabled(enabled: Boolean) = Unit
     override fun sendVideo(source: VideoSource, frame: EncodedVideoFrame) = Unit
     override fun sendAudio(payload: AudioPayload, frame: ByteArray, samples: Long) = Unit
-    override fun requestRemoteKeyFrame(participant: Long, source: VideoSource) = Unit
+    override fun requestRemoteKeyFrame(participant: Long, source: VideoSource, recovery: Boolean) = Unit
 
     override val sendAudioPayload: AudioPayload = AudioPayload.AAC_ELD
 }

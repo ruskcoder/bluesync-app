@@ -1495,6 +1495,9 @@ private fun VideoPlayer(
     // Bumped by anything done to the controls, so the hide timer starts over.
     var touched by remember(player) { mutableIntStateOf(0) }
     val latestOnControls by rememberUpdatedState(onControlsVisible)
+    // Read through this inside the tap handler: its pointerInput is keyed on the player alone, so a
+    // plain read would keep the value from the first composition and every tap would ask to hide.
+    val latestControlsVisible by rememberUpdatedState(controlsVisible)
 
     DisposableEffect(player) {
         val listener = object : Player.Listener {
@@ -1578,7 +1581,7 @@ private fun VideoPlayer(
                 canStep = canStep,
                 pass = PointerEventPass.Initial,
                 atRest = {
-                    val onBar = controlsVisible && downY >= 0f && downY + boxTopInRoot >= barTopInRoot
+                    val onBar = latestControlsVisible && downY >= 0f && downY + boxTopInRoot >= barTopInRoot
                     zoom <= 1f && !onBar && !speeding
                 },
             )
@@ -1641,7 +1644,7 @@ private fun VideoPlayer(
                     detectTapGestures(
                         onTap = {
                             touched++
-                            latestOnControls(!controlsVisible)
+                            latestOnControls(!latestControlsVisible)
                         },
                         onDoubleTap = { at ->
                             touched++

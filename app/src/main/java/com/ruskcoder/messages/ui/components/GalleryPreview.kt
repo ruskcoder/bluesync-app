@@ -143,6 +143,8 @@ private val HandOffDistance = 56.dp
 internal class Scrub {
     var active by mutableStateOf(false)
     var travel by mutableFloatStateOf(0f)
+    /** A finger held still on a preview left open: the clip waits for it to lift. */
+    var paused by mutableStateOf(false)
 }
 
 /** Whether a tile is being held open, and the scrub across it if it is a clip. */
@@ -203,6 +205,7 @@ internal class GalleryHoldState {
         previewing = false
         released = false
         scrub.active = false
+        scrub.paused = false
     }
 }
 
@@ -465,19 +468,34 @@ private fun Modifier.secondFingerPinch(state: GalleryHoldState): Modifier = poin
 private fun Modifier.releasedPreviewTouch(state: GalleryHoldState, scrubbable: Boolean): Modifier =
     pointerInput(state, scrubbable) {
         val slop = viewConfiguration.touchSlop
+        val holdMs = viewConfiguration.longPressTimeoutMillis
         val scrub = state.scrub
         awaitEachGesture {
             val down = awaitFirstDown()
             down.consume()
             var moved = false
             var pinched = false
+            // Held still past a long press: the clip pauses for as long as the finger stays, and
+            // lifting it plays on rather than closing the preview — a hold is not a tap.
+            var held = false
             try {
                 while (true) {
-                    val event = awaitPointerEvent()
+                    val waiting = !held && !moved && !pinched
+                    val left = holdMs - (android.os.SystemClock.uptimeMillis() - down.uptimeMillis)
+                    val event = if (waiting && scrubbable) {
+                        withTimeoutOrNull(left.coerceAtLeast(0L)) { awaitPointerEvent() }
+                    } else {
+                        awaitPointerEvent()
+                    }
+                    if (event == null) {
+                        held = true
+                        scrub.paused = true
+                        continue
+                    }
                     val pressed = event.changes.count { it.pressed }
                     if (pressed == 0) {
                         event.changes.forEach { it.consume() }
-                        if (!moved && !pinched) state.close()
+                        if (!moved && !pinched && !held) state.close()
                         break
                     }
                     if (pressed >= 2) {
@@ -507,6 +525,7 @@ private fun Modifier.releasedPreviewTouch(state: GalleryHoldState, scrubbable: B
                 }
             } finally {
                 scrub.active = false
+                scrub.paused = false
             }
         }
     }
@@ -566,8 +585,12 @@ private fun PreviewVideo(item: GalleryItem, scrub: Scrub) {
         } else {
             // A scrub let go of before its rest still plays on from where it stopped.
             player.setScrubbingModeEnabled(false)
-            player.play()
+            if (!scrub.paused) player.play()
         }
+    }
+    // Held on: stopped where it is until the finger lifts, then on from there.
+    LaunchedEffect(scrub.paused) {
+        if (scrub.paused) player.pause() else if (!scrub.active) player.play()
     }
     val screenWidth = context.resources.displayMetrics.widthPixels.toFloat()
     LaunchedEffect(scrub.travel, scrub.active) {
@@ -581,7 +604,7 @@ private fun PreviewVideo(item: GalleryItem, scrub: Scrub) {
         // A finger resting mid-scrub lets the clip play on from there.
         delay(ScrubRest)
         player.setScrubbingModeEnabled(false)
-        player.play()
+        if (!scrub.paused) player.play()
     }
 
     AndroidView(

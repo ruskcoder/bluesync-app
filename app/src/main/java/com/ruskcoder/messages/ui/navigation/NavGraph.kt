@@ -404,6 +404,7 @@ fun MessagesNavGraph(container: AppContainer, navController: NavHostController =
                 )
                 "account" -> AccountScreen(
                     settingsRepository = container.settingsRepository,
+                    chatRepository = container.chatRepository,
                     imessageService = container.imessageService,
                     onOpenSetup = { navController.navigate(Routes.SETUP) },
                     onBack = navController::popBackStack,
@@ -442,9 +443,7 @@ fun MessagesNavGraph(container: AppContainer, navController: NavHostController =
                 )
                 "connection" -> com.ruskcoder.messages.ui.screens.settings.ConnectionScreen(
                     monitor = container.connectionMonitor,
-                    onReconnect = {
-                        if (com.ruskcoder.messages.imessage.PushService.isRunning) container.imessageSyncer.reconnect()
-                    },
+                    onReconnect = { container.checkConnection(force = true) },
                     onBack = navController::popBackStack,
                 )
                 "web" -> com.ruskcoder.messages.ui.screens.settings.WebDevicesScreen(

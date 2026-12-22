@@ -1,5 +1,31 @@
 [
   {
+    "version": "1.10",
+    "date": "2026-12-21",
+    "changes": {
+      "Connection": [
+        "The connection to Apple is checked when you open the app and while it's in the background, and replaced if it has stopped answering",
+        "Messages already received are no longer lost when the app reconnects"
+      ],
+      "FaceTime": [
+        "Video recovers after a lost frame instead of breaking up into blocks",
+        "When someone's video stops, their last frame no longer stays on screen",
+        "The resize corner on floating video is now invisible; drag the same corner to resize"
+      ],
+      "Messages": [
+        "Replies to a photo or video show a small preview of it",
+        "Picked photos are numbered in the order they'll be sent",
+        "A scroll indicator shows when there are more buttons in the attachment panel",
+        "Hold on an open video preview to pause it, and let go to keep playing",
+        "Tapping a full-screen video brings its controls back again",
+        "Fixed long messages and pictures getting stuck on screen when closing a reply"
+      ],
+      "Apple Account": [
+        "Sign out from Settings, which removes this phone from your Apple Account and deletes its chats"
+      ]
+    }
+  },
+  {
     "version": "1.9",
     "date": "2026-12-16",
     "changes": {

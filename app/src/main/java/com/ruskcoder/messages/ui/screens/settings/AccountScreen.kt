@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.Badge
 import androidx.compose.material.icons.outlined.HideImage
 import androidx.compose.material.icons.outlined.GppGood
@@ -34,6 +35,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ruskcoder.messages.data.datastore.SettingsRepository
+import com.ruskcoder.messages.data.repository.ChatRepository
+import com.ruskcoder.messages.imessage.PushService
 import com.ruskcoder.messages.data.model.USER_NAME
 import com.ruskcoder.messages.data.model.displayInitials
 import com.ruskcoder.messages.data.model.displayName
@@ -59,6 +62,7 @@ import com.ruskcoder.messages.ui.components.dialogFieldColors
 @Composable
 fun AccountScreen(
     settingsRepository: SettingsRepository,
+    chatRepository: ChatRepository,
     imessageService: IMessageService,
     onOpenSetup: () -> Unit,
     onBack: () -> Unit,
@@ -66,6 +70,8 @@ fun AccountScreen(
     val settings by settingsRepository.settings.collectAsStateWithLifecycle()
     var editingName by remember { mutableStateOf(false) }
     var nameDraft by remember { mutableStateOf("") }
+    var confirmSignOut by remember { mutableStateOf(false) }
+    var signingOut by remember { mutableStateOf(false) }
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -176,6 +182,14 @@ fun AccountScreen(
                 description = appleId ?: if (registered) null else "Tap to sign in",
                 onClick = onOpenSetup,
             )
+            if (registered) {
+                SettingsRow(
+                    icon = Icons.AutoMirrored.Outlined.Logout,
+                    title = if (signingOut) "Signing out…" else "Sign out",
+                    destructive = true,
+                    onClick = { if (!signingOut) confirmSignOut = true },
+                )
+            }
         }
 
         SettingsGroup(title = "Security") {
@@ -192,6 +206,36 @@ fun AccountScreen(
                 onCheckedChange = { v -> settingsRepository.update { it.copy(twoStepVerification = v) } },
             )
         }
+    }
+
+    if (confirmSignOut) {
+        AppDialog(
+            title = "Sign out?",
+            message = "This phone stops receiving iMessages and FaceTime calls and is removed from your " +
+                "Apple Account. Chats on this phone are deleted. Setting up again needs a new QR code from the Mac.",
+            onDismiss = { confirmSignOut = false },
+            buttons = {
+                TextButton(onClick = { confirmSignOut = false }) { Text("Cancel", color = Color.White) }
+                TextButton(onClick = {
+                    confirmSignOut = false
+                    signingOut = true
+                    scope.launch {
+                        PushService.stop(context)
+                        imessageService.signOut()
+                        chatRepository.clearChats()
+                        // Everything that holds the old session, from the setup gate to the push
+                        // service's restart logic, was built for a registered install. Starting the
+                        // process over is the one way to be sure none of it survives into setup.
+                        kotlinx.coroutines.delay(500)
+                        val restart = context.packageManager.getLaunchIntentForPackage(context.packageName)
+                        if (restart != null) {
+                            context.startActivity(Intent.makeRestartActivityTask(restart.component))
+                        }
+                        Runtime.getRuntime().exit(0)
+                    }
+                }) { Text("Sign out", color = MaterialTheme.colorScheme.error) }
+            },
+        )
     }
 
     if (editingName) {

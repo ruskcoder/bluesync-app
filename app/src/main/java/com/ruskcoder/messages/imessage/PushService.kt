@@ -35,8 +35,7 @@ class PushService : Service() {
      * A socket does not always die politely. Handing over from Wi-Fi to cellular, coming back from
      * a tunnel, a carrier NAT quietly dropping an idle mapping — none of those close anything, so
      * the reader stays parked on a connection that is never going to deliver again and the app goes
-     * silent with nothing looking wrong. The retry loop inside the syncer cannot help: it only runs
-     * once a read has *failed*, and this read never does.
+     * silent with nothing looking wrong.
      *
      * So the trigger comes from the platform instead. Registered against the *default* network
      * rather than against every network with an internet capability: a phone with Wi-Fi and mobile
@@ -44,21 +43,37 @@ class PushService : Service() {
      * we are not using came and went.
      */
     private val networks = object : ConnectivityManager.NetworkCallback() {
-        /** Skips the callback that fires for the network we are already connected over. */
+        /** The network the socket was last built on; null while there is none. */
         private var known: Network? = null
+
+        /** Whether the callback that registering itself causes has been and gone. */
+        private var started = false
+
+        /** Whether Doze or data saver is keeping this app off the network. */
+        private var blocked = false
 
         override fun onAvailable(network: Network) {
             monitor().setNetworkAvailable(true)
             if (network == known) return
-            val first = known == null
             known = network
             // Registering the callback delivers the current network immediately; that one is what
             // the socket was built on, so rebuilding for it would drop a working connection on
-            // every start.
-            if (first) return
-            Log.i(TAG, "network changed, rebuilding push connection")
-            syncer().reconnect()
+            // every start. Only that once: a network coming back after there was none also finds
+            // nothing known, and that one does need a new socket.
+            if (!started) {
+                started = true
+                return
+            }
+            Log.i(TAG, "network changed, reconnecting")
+            checkConnection(force = true)
             (application as MessagesApp).container.webBridge.reconnect()
+        }
+
+        /** Let back onto the network, e.g. as Doze lifts: the socket may not have lived through it. */
+        override fun onBlockedStatusChanged(network: Network, blocked: Boolean) {
+            val lifted = this.blocked && !blocked
+            this.blocked = blocked
+            if (lifted) checkConnection(force = false)
         }
 
         override fun onLost(network: Network) {
@@ -93,6 +108,13 @@ class PushService : Service() {
     }
 
     private fun syncer() = (application as MessagesApp).container.imessageSyncer
+
+    private fun checkConnection(force: Boolean) {
+        (application as MessagesApp).container.applicationScope.launch {
+            runCatching { syncer().checkConnection(force) }
+                .onFailure { Log.w(TAG, "could not check the push connection", it) }
+        }
+    }
 
     private fun monitor() = (application as MessagesApp).container.connectionMonitor
 
@@ -133,6 +155,7 @@ class PushService : Service() {
         // The service is sticky, but sticky is a request the system does not always honour — see
         // [ConnectionWatchdog], which checks every quarter of an hour that it is still here.
         ConnectionWatchdog.schedule(this)
+        PushKeepAlive.arm(this)
         // Phone-number registration was removed (Apple refuses a number on a Mac identity). An
         // install that ran it may still have its twice-daily renewal queued, for a class that no
         // longer exists.

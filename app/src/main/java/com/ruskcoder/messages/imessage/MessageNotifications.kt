@@ -55,6 +55,8 @@ class MessageNotifications(private val context: Context) {
     /** The emoji the notification's one-tap reaction places — the same one double-tap places. */
     var quickReaction: () -> String = { "❤️" }
 
+    // Reached from the message queue, attachment downloads and the shade's own buttons at once, so
+    // everything that touches these two is synchronised.
     /** Recent lines per chat, so a second message extends the conversation instead of replacing it. */
     private val history = mutableMapOf<String, MutableList<Line>>()
 
@@ -118,6 +120,7 @@ class MessageNotifications(private val context: Context) {
      * The notification for a photo goes up immediately with just its caption; the file arrives a
      * moment later on a background fetch, and this folds it in without buzzing the phone again.
      */
+    @Synchronized
     fun attachPicture(chatId: String, picturePath: String) {
         if (!canPost()) return
         val lines = history[chatId] ?: return
@@ -133,11 +136,13 @@ class MessageNotifications(private val context: Context) {
      * Posting again rather than cancelling keeps the thread on screen after an inline reply, which
      * is what the system's own messaging apps do — the reply appears in place, attributed to us.
      */
+    @Synchronized
     fun appendOwnReply(chatId: String, chatName: String, text: String) {
         if (history[chatId] == null) return
         post(chatId, chatName, senderName = "", text = text, fromMe = true)
     }
 
+    @Synchronized
     private fun post(
         chatId: String,
         chatName: String,
@@ -245,6 +250,7 @@ class MessageNotifications(private val context: Context) {
     }
 
     /** Clears a conversation's notification once its messages have been seen. */
+    @Synchronized
     fun clear(chatId: String) {
         history.remove(chatId)
         meta.remove(chatId)

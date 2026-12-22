@@ -34,6 +34,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -171,6 +172,27 @@ val LocalMediaOutline = compositionLocalOf { Color.White.copy(alpha = 0.5f) }
 
 /** How thick the outline is that stands in for a picture that will not draw. */
 private val MissingOutline = 1.5.dp
+
+/**
+ * Whether a picture that hasn't drawn yet has been missing long enough to show its placeholder.
+ *
+ * A tile composed fresh — lifted into the reply overlay, flown back out of it — starts out not
+ * loaded even when the picture is sitting in memory, and Coil takes a frame or two to say so. The
+ * placeholder outline, in the bubble's own blue for a message of yours, flashed round the picture
+ * for exactly that long. Held back for a moment it only ever shows for a picture that really is
+ * still on its way.
+ */
+@Composable
+internal fun rememberPlaceholderDue(key: Any?): Boolean {
+    var due by remember(key) { mutableStateOf(false) }
+    LaunchedEffect(key) {
+        kotlinx.coroutines.delay(PlaceholderDelayMs)
+        due = true
+    }
+    return due
+}
+
+private const val PlaceholderDelayMs = 300L
 
 /**
  * How far from square a media tile is allowed to get.
@@ -462,6 +484,7 @@ private fun MediaTile(
     // underneath a transparent PNG it showed through the empty parts as a coloured ground the sender
     // never put there.
     var loaded by remember(uri) { mutableStateOf(false) }
+    val placeholder = !loaded && rememberPlaceholderDue(uri)
     val mask = LocalMediaMask.current
     val tileShape = RoundedCornerShape(14.dp)
     Column {
@@ -473,7 +496,7 @@ private fun MediaTile(
                 .then(if (masked) Modifier else Modifier.clip(tileShape))
                 .then(
                     when {
-                        loaded -> Modifier
+                        !placeholder -> Modifier
                         // Drawn twice as thick: the bubble's clip takes the outer half of the stroke.
                         flush -> Modifier.border(MissingOutline * 2, colors.background, mask ?: RectangleShape)
                         // Inside a bubble's fill already, which is its own outline.
@@ -483,7 +506,7 @@ private fun MediaTile(
                 ),
             contentAlignment = Alignment.Center,
         ) {
-            if (!loaded) {
+            if (placeholder) {
                 Icon(
                     fallbackIcon,
                     contentDescription = fallbackLabel,

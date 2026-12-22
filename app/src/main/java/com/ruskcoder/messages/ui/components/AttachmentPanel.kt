@@ -60,7 +60,6 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -107,6 +106,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -1041,7 +1041,7 @@ private fun RecentPhotosWidget(
                                 if (item != null) {
                                     GalleryPhoto(
                                         item = item,
-                                        selected = item.uri in selected,
+                                        selection = selected.indexOf(item.uri) + 1,
                                         enabled = enabled,
                                         onClick = { onPhoto(item.uri) },
                                         carry = carry,
@@ -1240,7 +1240,8 @@ private fun AttachmentTile(
 @Composable
 private fun GalleryPhoto(
     item: GalleryItem,
-    selected: Boolean,
+    /** Where this picture sits in the order it was picked, from 1; 0 when it isn't picked. */
+    selection: Int,
     enabled: Boolean,
     onClick: () -> Unit,
     /** The photos widget's carry, handed a hold dragged off its preview; null on the full gallery. */
@@ -1253,6 +1254,7 @@ private fun GalleryPhoto(
     onHoldChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    val selected = selection > 0
     val scale by animateFloatAsState(
         targetValue = if (selected) SelectedPhotoScale else 1f,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
@@ -1297,17 +1299,24 @@ private fun GalleryPhoto(
                     .align(Alignment.TopEnd)
                     .padding(5.dp)
                     .size(SelectedTickSize)
-                    // The disc behind the tick, so it reads on a light picture as well as a dark
-                    // one without a shadow over the photograph itself.
+                    // A white ring around the disc, so it reads on a light picture as well as a
+                    // dark one without a shadow over the photograph itself.
                     .clip(CircleShape)
-                    .background(Color.White),
+                    .background(Color.White)
+                    .padding(1.5.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary)
+                    .semantics { contentDescription = "Selected, $selection" },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    Icons.Filled.CheckCircle,
-                    contentDescription = "Selected",
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.fillMaxSize(),
+                // The order it was picked in, which is the order it goes into the message; the
+                // others count down to fill the gap when one is taken back out.
+                Text(
+                    selection.toString(),
+                    color = Color.White,
+                    fontSize = if (selection > 9) 10.sp else 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    lineHeight = 12.sp,
                 )
             }
         }
@@ -1316,13 +1325,55 @@ private fun GalleryPhoto(
 
 /** How far a chosen picture backs off, and the tick that says so. */
 private const val SelectedPhotoScale = 0.86f
-private val SelectedTickSize = 20.dp
+private val SelectedTickSize = 22.dp
 
 /** How many tiles stand across the card's width in `GalleryMode.FULL`, in two rows. */
 private const val FULL_TILE_COLUMNS = 3
 
 /** How many rows of them there are. The rows fill downwards first, so index = column * rows + row. */
 private const val FULL_TILE_ROWS = 2
+
+/** The scroll indicator under the buttons: a hairline track the row's full width. */
+private val TileIndicatorHeight = 3.dp
+private val TileIndicatorGap = 6.dp
+
+/**
+ * A thin sideways scrollbar for the row of buttons: a short track with a thumb sized to how much of
+ * the row is on screen and placed at where it has been scrolled to. Read while drawing, so scrolling
+ * redraws it without recomposing anything. Nothing at all when every button already fits.
+ */
+@Composable
+private fun TileScrollIndicator(
+    state: androidx.compose.foundation.lazy.grid.LazyGridState,
+    rows: Int,
+    columnWidth: Dp,
+    gap: Dp,
+    modifier: Modifier = Modifier,
+) {
+    androidx.compose.foundation.Canvas(
+        modifier = modifier.height(TileIndicatorHeight),
+    ) {
+        val info = state.layoutInfo
+        val viewport = info.viewportSize.width.toFloat()
+        val columns = (info.totalItemsCount + rows - 1) / rows
+        val colPx = columnWidth.toPx()
+        val content = columns * colPx - gap.toPx()
+        if (viewport <= 0f || content <= viewport + 1f) return@Canvas
+        val scrolled = (state.firstVisibleItemIndex / rows) * colPx + state.firstVisibleItemScrollOffset
+        val visible = (viewport / content).coerceIn(0.15f, 1f)
+        val at = (scrolled / (content - viewport)).coerceIn(0f, 1f)
+        val radius = androidx.compose.ui.geometry.CornerRadius(size.height / 2f)
+        // The track all but gone into the card; the thumb in the buttons' own fill.
+        drawRoundRect(color = Color.White.copy(alpha = 0.04f), cornerRadius = radius)
+        val thumb = size.width * visible
+        drawRoundRect(
+            color = ControlTint,
+            topLeft = androidx.compose.ui.geometry.Offset((size.width - thumb) * at, 0f),
+            size = androidx.compose.ui.geometry.Size(thumb, size.height),
+            cornerRadius = radius,
+        )
+    }
+}
 
 /**
  * How far out the full gallery is zoomed: how many pictures run across it, and what they are grouped
@@ -1784,9 +1835,21 @@ private fun FullGalleryPanel(
                                     }
                                 }
                             }
+                            // Which part of the row of buttons is showing, since only three columns
+                            // fit. Inside the buttons' own gap above the pictures, so the card
+                            // keeps its height.
+                            TileScrollIndicator(
+                                state = gridState,
+                                rows = FULL_TILE_ROWS,
+                                columnWidth = tileWidth + tileGap,
+                                gap = tileGap,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = TileIndicatorGap),
+                            )
                             // The buttons' own gap above the pictures, less the row spacing the
-                            // grid already puts under every item.
-                            Spacer(modifier = Modifier.height(TileInset - GalleryGap))
+                            // grid already puts under every item, and less the indicator.
+                            Spacer(modifier = Modifier.height((TileInset - GalleryGap - TileIndicatorGap - TileIndicatorHeight).coerceAtLeast(0.dp)))
                         }
                     }
                     items(
@@ -1805,7 +1868,7 @@ private fun FullGalleryPanel(
                             )
                             is GalleryCell -> GalleryPhoto(
                                 item = entry.item,
-                                selected = entry.item.uri in selected,
+                                selection = selected.indexOf(entry.item.uri) + 1,
                                 enabled = !busy,
                                 onClick = { onPhoto(entry.item.uri) },
                                 corner = zoom.corner,

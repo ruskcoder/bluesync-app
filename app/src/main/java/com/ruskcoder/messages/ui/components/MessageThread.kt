@@ -548,8 +548,14 @@ class MessageThreadState(val listState: LazyListState) {
      * *higher* display index is older and further up: past the last visible item means off the top,
      * and before the first means off the bottom. The bubble then makes the same trip every other
      * one does, only a longer one — which, over a fixed duration, is what makes it travel faster.
+     *
+     * [above] and [below] are how much of what is drawn with the bubble reaches past its top edge
+     * the other way: its own height plus anything under it for the top edge, and a quote or name
+     * over it for the bottom. A fixed margin alone left a tall bubble — a picture, a long message —
+     * parked with most of itself still on screen, where it sat until the overlay went and it
+     * vanished.
      */
-    fun originFor(messageId: String, viewportHeight: Float): Float {
+    fun originFor(messageId: String, viewportHeight: Float, above: Float = 0f, below: Float = 0f): Float {
         rows[messageId]?.let { return it.bubbleTop }
         val index = displayOrder.indexOf(messageId)
         val visible = listState.layoutInfo.visibleItemsInfo
@@ -557,8 +563,8 @@ class MessageThreadState(val listState: LazyListState) {
         val last = visible.lastOrNull()?.index
         // Nothing laid out at all, or an id the list has never heard of: the foot of the screen is
         // the nearer edge on a conversation that rests against the send bar.
-        if (index < 0 || first == null || last == null) return viewportHeight + OffscreenMargin
-        return if (index > last) -OffscreenMargin else viewportHeight + OffscreenMargin
+        if (index < 0 || first == null || last == null) return viewportHeight + OffscreenMargin + below
+        return if (index > last) -OffscreenMargin - above else viewportHeight + OffscreenMargin + below
     }
 
     /**

@@ -262,6 +262,11 @@
             android:name=".imessage.ScheduledSendReceiver"
             android:exported="false" />
 
+        <!-- The keepalive round for the push connection to Apple; sent only by the app's own alarm. -->
+        <receiver
+            android:name=".imessage.PushKeepAliveReceiver"
+            android:exported="false" />
+
         <!-- The keepalive round for linked browsers' relay sockets; sent only by the app's own alarm. -->
         <receiver
             android:name=".web.WebKeepAliveReceiver"

@@ -951,6 +951,8 @@ fun AppleBubble(
                             AppleQuotePreview(
                                 text = replyTo.text,
                                 quotedMine = quotedMine,
+                                thumbnail = replyTo.thumbnail,
+                                video = replyTo.video,
                                 // Inside the row inset, so the arm reaching for it stops the same
                                 // distance short as the arm reaching for the bubble underneath.
                                 onOutlineLayout = { child ->

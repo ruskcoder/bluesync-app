@@ -34,6 +34,7 @@ import com.ruskcoder.messages.data.model.LOCAL_SENDER
 import com.ruskcoder.messages.data.model.MessageHit
 import com.ruskcoder.messages.data.model.MessageReceipts
 import com.ruskcoder.messages.data.model.ReplyPreview
+import com.ruskcoder.messages.data.model.quoteThumbnail
 import com.ruskcoder.messages.data.model.StoredReaction
 import com.ruskcoder.messages.data.model.colorFor
 import com.ruskcoder.messages.data.model.display
@@ -411,6 +412,8 @@ class ChatRepository(
                     // deleted outright, or older than the window — keeps the preview the reply was
                     // stored with.
                     val quoted = byId[quotedId] ?: return@map message
+                    val quotedMessage = decode(quoted)
+                    val thumb = if (quotedId in unsentIds) null else quotedMessage.quoteThumbnail()
                     message.withQuoted(
                         ReplyPreview(
                             id = quotedId,
@@ -418,10 +421,12 @@ class ChatRepository(
                                 quoted.mine -> "You"
                                 else -> quoted.senderId?.let(nameBySender::get) ?: entity.replyToName.orEmpty()
                             },
-                            text = if (quotedId in unsentIds) UNSENT_QUOTE else decode(quoted).preview(),
+                            text = if (quotedId in unsentIds) UNSENT_QUOTE else quotedMessage.preview(),
                             // Which side of the conversation the quote hangs on. Nothing on the
                             // reply records this; it is a fact about the quoted message.
                             mine = quoted.mine,
+                            thumbnail = thumb?.first,
+                            video = thumb?.second == true,
                         )
                     )
                 }

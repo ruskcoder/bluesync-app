@@ -134,6 +134,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.ruskcoder.messages.data.model.Attachment
+import com.ruskcoder.messages.data.model.replyPreviewOf
 import com.ruskcoder.messages.data.model.asShareableText
 import com.ruskcoder.messages.data.model.readReceiptsOn
 import com.ruskcoder.messages.data.model.typingIndicatorsOn
@@ -1971,7 +1972,7 @@ fun ChatScreen(
         if (joining != null) {
             joinStack(joining)
             // The next thing typed answers this one — see the note at the end of the send below.
-            replyTo = ReplyPreview(joining.id, senderName(joining), joining.preview(), joining.mine)
+            replyTo = replyPreviewOf(joining, senderName(joining))
         }
 
         /**
@@ -2110,7 +2111,7 @@ fun ChatScreen(
                     // bubble takes it on under the key it was born with, so it is not grown twice.
                     sent != joining -> {
                         focusedEntries = focusedEntries.map { if (it.key == joining.id) it.copy(message = sent) else it }
-                        if (replyTo?.id == joining.id) replyTo = ReplyPreview(sent.id, senderName(sent), sent.preview(), sent.mine)
+                        if (replyTo?.id == joining.id) replyTo = replyPreviewOf(sent, senderName(sent))
                     }
                 }
                 return@launch
@@ -2134,7 +2135,7 @@ fun ChatScreen(
                 // from the conversation found the first reply and nothing after it. While the
                 // overlay is up the stack *is* the conversation, and everything sent into it goes
                 // on the end of the same chain. Cleared again when the overlay closes.
-                replyTo = ReplyPreview(sent.id, senderName(sent), sent.preview(), sent.mine)
+                replyTo = replyPreviewOf(sent, senderName(sent))
             }
         }
     }
@@ -2227,7 +2228,7 @@ fun ChatScreen(
      * waiting for it to spring back, so the swipe and the lift read as one gesture.
      */
     fun startReply(message: Message, fromX: Float = 0f) {
-        replyTo = ReplyPreview(message.id, senderName(message), message.preview(), message.mine)
+        replyTo = replyPreviewOf(message, senderName(message))
         // Whichever shape the reply takes, it exists to be typed into — a long press, a swipe or the
         // selection bar all reach here with the input unfocused.
         composerFocusRequester.requestFocus()
@@ -2298,7 +2299,7 @@ fun ChatScreen(
         focusClosing = false
         awaitingKeyboard = false
         val newest = thread.last()
-        replyTo = ReplyPreview(newest.id, senderName(newest), newest.preview(), newest.mine)
+        replyTo = replyPreviewOf(newest, senderName(newest))
         focusedEntries = stackEntries(thread, viewport)
     }
 
@@ -3228,8 +3229,8 @@ fun ChatScreen(
                                 // Off-screen rows included: a lifted thread can reach well past both
                                 // edges of the conversation, and every one of those bubbles has to
                                 // know where it is going home to.
-                                measureReturn = { messageId ->
-                                    threadState.originFor(messageId, threadState.listState.layoutInfo.viewportSize.height.toFloat())
+                                measureReturn = { messageId, above, below ->
+                                    threadState.originFor(messageId, threadState.listState.layoutInfo.viewportSize.height.toFloat(), above, below)
                                 },
                                 // What each message looks like back in the conversation, for the
                                 // stack to change back into on the way home.

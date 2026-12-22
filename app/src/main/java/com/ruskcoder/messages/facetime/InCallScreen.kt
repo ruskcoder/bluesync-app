@@ -112,10 +112,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp as lerpColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -331,9 +329,8 @@ private const val ThrowProjectionSeconds = 0.18f
 private const val MinFloatScale = 0.65f
 /** The most of the screen's height, between its edges, a floating picture can be made to take. */
 private const val MaxFloatShare = 0.75f
-/** The resize corner: what a finger can grab, and how far in from the picture's edge it is drawn. */
+/** How much of a floating picture's inner corner a finger can grab to resize it. */
 private val ResizeTouch = 44.dp
-private val ResizeInset = 5.dp
 /** The fastest a picture is let go at, so a wild flick lands rather than ricochets. */
 private const val MaxThrow = 6_000f
 
@@ -966,7 +963,7 @@ private fun VideoCallScreen(state: CallUiState, cameraAllowed: Boolean, controls
         }
 
         /**
-         * The grip on a floating picture's inner corner: a short arc following its rounded edge.
+         * The invisible grip on a floating picture's inner corner.
          * Dragging it scales the picture; tapping it still brings the picture to the screen.
          */
         @Composable
@@ -1001,25 +998,6 @@ private fun VideoCallScreen(state: CallUiState, cameraAllowed: Boolean, controls
                             change.consume()
                             resize(tile, drag)
                         }
-                    }
-                    .drawBehind {
-                        val inset = ResizeInset.toPx()
-                        val r = (FloatRadius - ResizeInset).toPx()
-                        val arc = Size(r * 2, r * 2)
-                        val topLeft = Offset(
-                            if (right) size.width - inset - arc.width else inset,
-                            if (bottom) size.height - inset - arc.height else inset,
-                        )
-                        // Angles from three o'clock, clockwise: the quarter that hugs this corner.
-                        val start = when {
-                            bottom && right -> 0f
-                            bottom -> 90f
-                            right -> 270f
-                            else -> 180f
-                        }
-                        // A dark line under the white keeps it visible over a bright picture.
-                        drawArc(Color.Black.copy(alpha = 0.3f), start, 90f, false, topLeft, arc, style = Stroke(5.dp.toPx(), cap = StrokeCap.Round))
-                        drawArc(Color.White.copy(alpha = 0.9f), start, 90f, false, topLeft, arc, style = Stroke(3.dp.toPx(), cap = StrokeCap.Round))
                     },
             )
         }

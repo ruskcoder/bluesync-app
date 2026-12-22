@@ -232,8 +232,11 @@ fun FocusedReplyOverlay(
     /**
      * Where an entry's bubble should fly back to, resolved at the moment the overlay closes so it
      * reflects where the thread has actually scrolled to. `null` means "not measurable".
+     *
+     * Given how far the bubble's wrapper reaches above and below the bubble's top edge, so a row
+     * that is off the screen is landed far enough past the edge for all of it to be gone.
      */
-    measureReturn: (String) -> Float?,
+    measureReturn: (messageId: String, above: Float, below: Float) -> Float?,
     /**
      * The shape each message has in the conversation right now, asked for as the stack closes.
      *
@@ -603,7 +606,7 @@ fun FocusedReplyOverlay(
                     composerTop = ::stackBaseNow,
                     offset = offsets[entry.key],
                     returning = returning,
-                    landingNow = { measureReturn(entry.message.id) },
+                    landingNow = { above, below -> measureReturn(entry.message.id, above, below) },
                     homeShape = if (returning) homeShape(entry.message) else null,
                     screenHeightPx = screenHeightPx,
                     onHeight = { height ->
@@ -706,7 +709,7 @@ private fun FocusedBubble(
      * Where this bubble's row is *now*, or `null` for one the thread cannot place. Read on every
      * frame of the trip home rather than once as it starts — see the layer below.
      */
-    landingNow: () -> Float?,
+    landingNow: (above: Float, below: Float) -> Float?,
     /** The shape to change back into on the way home, or `null` to keep this one. */
     homeShape: HomeShape?,
     screenHeightPx: Float,
@@ -727,6 +730,13 @@ private fun FocusedBubble(
      */
     val placement = remember { BubbleInset() }
     LaunchedEffect(placement.bubble) { onBubbleBox(placement.bubble) }
+    /** The whole wrapper's height: the bubble plus whatever is drawn above and below it. */
+    var wrapperHeight by remember { mutableFloatStateOf(0f) }
+    /**
+     * [landingNow] for this bubble, told how far the wrapper reaches either side of the bubble's
+     * top so that a row scrolled off the screen takes all of it past the edge, not just its top.
+     */
+    fun landing(): Float? = landingNow((wrapperHeight - placement.inset).coerceAtLeast(0f), placement.inset.coerceAtLeast(0f))
 
     // A lifted message starts exactly where it sat in the thread — including however far the reply
     // swipe had dragged it sideways. The reply, which was never there, has no flight at all: it
@@ -841,9 +851,9 @@ private fun FocusedBubble(
     // which read as the bubble stalling just short of its row — and reported it landed twice.
     LaunchedEffect(returning) {
         if (!returning) return@LaunchedEffect
-        flight.from = flight.bubbleTop.takeUnless { it.isNaN() } ?: (landingNow() ?: screenHeightPx)
+        flight.from = flight.bubbleTop.takeUnless { it.isNaN() } ?: (landing() ?: screenHeightPx)
         homing = true
-        if (landingNow() == null) {
+        if (landing() == null) {
             // Only a bubble with genuinely nowhere to land fades.
             launch { opacity.animateTo(0f, tween(CLOSE_MS)) }
         } else {
@@ -880,7 +890,10 @@ private fun FocusedBubble(
             // Full width so the bubble keeps the left/right alignment it has in the thread; the
             // swipe's leftover offset and the drop out of the row are laid over that.
             .fillMaxWidth()
-            .onSizeChanged { onHeight(it.height.toFloat()) }
+            .onSizeChanged {
+                wrapperHeight = it.height.toFloat()
+                onHeight(it.height.toFloat())
+            }
             .graphicsLayer {
                 if (!homing) {
                     val resting = composerTop() + rest.value
@@ -899,7 +912,7 @@ private fun FocusedBubble(
                     // its tail for a reply, settling after the keyboard — and a landing read once was
                     // stale by the time the bubble reached it, so the row appeared somewhere else
                     // the moment the overlay was removed.
-                    val target = landingNow() ?: screenHeightPx
+                    val target = landing() ?: screenHeightPx
                     val bubbleTop = flight.from + (target - flight.from) * drop.value
                     translationY = bubbleTop - placement.inset
                 }

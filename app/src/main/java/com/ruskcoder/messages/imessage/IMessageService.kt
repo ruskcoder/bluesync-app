@@ -3,6 +3,7 @@ package com.ruskcoder.messages.imessage
 import android.content.Context
 import android.util.Log
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -10,10 +11,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import uniffi.imessage_core.ConnectionListener
 import uniffi.imessage_core.FaceTime
 import uniffi.imessage_core.HwConfig
 import uniffi.imessage_core.IncomingEvent
@@ -76,7 +81,16 @@ class IMessageService(
     val state: StateFlow<State> = _state.asStateFlow()
 
     private val sessionLock = Mutex()
+
+    /** Written under [sessionLock]; read without it by whoever must not wait for a connection attempt. */
+    @Volatile
     private var session: Session? = null
+
+    /** What the current session answers to, to put [State.Connected] back after a dropped socket. */
+    @Volatile
+    private var handles: List<String>? = null
+
+    private val wakeLock = PushWakeLock(context.applicationContext)
 
     /** The FaceTime client for [session], built once per session. */
     private var facetime: Pair<Session, FaceTime>? = null
@@ -175,6 +189,8 @@ class IMessageService(
             Log.w(TAG, "no hardware identity stored", e)
             _state.value = State.NeedsHardware
             throw e
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "could not open push connection", e)
             _state.value = State.Failed(e.describe())
@@ -182,13 +198,54 @@ class IMessageService(
         }
 
         session = opened
-        _state.value = runCatching { opened.handles() }
-            .fold(
-                onSuccess = { State.Connected(it) },
-                // Connected to push but not registered: the socket is fine, the account is not.
-                onFailure = { State.NeedsLogin },
-            )
+        handles = runCatching { opened.handles() }.getOrNull()
+        // Connected to push but not registered: the socket is fine, the account is not.
+        _state.value = handles?.let { State.Connected(it) } ?: State.NeedsLogin
+        opened.watchConnection(object : ConnectionListener {
+            override fun onPush() = wakeLock.arrived()
+
+            override fun onConnection(up: Boolean) {
+                if (session === opened) connectionChanged(up)
+            }
+        })
         opened
+    }
+
+    /**
+     * The session's socket dropped, or came back.
+     *
+     * The core replaces a dead socket by itself, under a session that carries on. Without this the
+     * state went on saying Connected throughout, however long that took.
+     */
+    private fun connectionChanged(up: Boolean) {
+        Log.i(TAG, if (up) "push connection is back" else "push connection lost; the core is reconnecting")
+        val known = handles ?: return
+        _state.update { current ->
+            when {
+                up && current is State.Connecting -> State.Connected(known)
+                !up && current is State.Connected -> State.Connecting
+                else -> current
+            }
+        }
+    }
+
+    /**
+     * Ask Apple for an answer over the push connection, and reconnect if none comes. [force]
+     * reconnects without asking. Returns whether there is a working connection at the end of it.
+     *
+     * Reads the session without its lock: one still being opened holds that for as long as it takes.
+     */
+    suspend fun checkConnection(force: Boolean = false): Boolean {
+        val current = session
+            ?: return withTimeoutOrNull(CONNECT_WAIT_MS) { state.first { it is State.Connected } } != null
+        return try {
+            current.checkConnection(force)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "could not check the push connection", e)
+            false
+        }
     }
 
     /**
@@ -211,6 +268,7 @@ class IMessageService(
 
     /** Refresh [state] after registration completes, so screens can leave setup. */
     suspend fun onRegistered(handles: List<String>) {
+        this.handles = handles
         _state.value = State.Connected(handles)
     }
 
@@ -218,22 +276,48 @@ class IMessageService(
      * Discard the current session so the next caller builds a fresh one.
      *
      * The push socket is owned by the Rust session, so once it is gone the session cannot be
-     * revived — reconnecting means constructing another. Closing the old one first releases the
-     * handle Rust holds rather than leaving it to a finalizer.
+     * revived — reconnecting means constructing another. The old connection is shut down rather than
+     * merely let go of: anything still holding it would keep it connected as the same device, taking
+     * messages the new one should get. Whoever is reading [events] is handed what had already
+     * arrived, and then the stream ends.
+     *
+     * With [only], does nothing if the current session is a different one.
      */
-    suspend fun invalidateSession() = sessionLock.withLock {
+    suspend fun invalidateSession(only: Session? = null) = sessionLock.withLock {
+        if (only != null && session !== only) return@withLock
         val had = session != null
         synchronized(this) {
             facetime?.second?.let { runCatching { it.close() } }
             facetime = null
         }
         com.ruskcoder.messages.facetime.CallManager.backend = null
-        session?.let { runCatching { it.close() } }
+        val old = session
         session = null
+        old?.let { runCatching { it.shutdown() } }
         // Until the next caller builds a fresh one this is a reconnection in progress, not a working
         // connection. Left at Connected, anything watching the state — the chat list's banner, the
         // send queue deciding whether to hold a message — went on believing a dead socket was fine.
         if (had && _state.value is State.Connected) _state.value = State.Connecting
+    }
+
+    /**
+     * Sign out of Apple: deregister this install, take it off the account's device list, and
+     * forget the credential and hardware identity.
+     *
+     * Apple's side is best effort (see `Session::sign_out`), so a session that will not open does
+     * not stop the local wipe: the identity files are removed directly instead. Either way the next
+     * setup starts from a new QR code.
+     */
+    suspend fun signOut() {
+        val current = runCatching { session() }.getOrNull()
+        withContext(Dispatchers.IO) {
+            val signedOut = current?.let { s ->
+                runCatching { s.signOut() }.onFailure { Log.w(TAG, "sign out failed", it) }.isSuccess
+            } ?: false
+            if (!signedOut) File(stateDir).listFiles()?.forEach { it.deleteRecursively() }
+        }
+        invalidateSession()
+        _state.value = State.NeedsHardware
     }
 
     /**
@@ -248,16 +332,22 @@ class IMessageService(
         while (true) {
             val event = try {
                 current.nextEvent()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.w(TAG, "push reader failed", e)
                 null
             } ?: break
             emit(event)
         }
+        invalidateSession(only = current)
     }.flowOn(Dispatchers.IO)
 
     private companion object {
         const val TAG = "IMessageService"
+
+        /** How long a check waits for a session that is still being opened. */
+        const val CONNECT_WAIT_MS = 25_000L
 
         /**
          * Guards the one-time global setup above. Process-wide rather than per-instance because the

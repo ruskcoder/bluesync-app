@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use rustpush::{
-    APSConnection, APSMessage, AppleAccount, ArcAnisetteClient, CircleClientSession, DebugMutex,
+    APSConnection, APSMessage, AppleAccount, ResourceState, ArcAnisetteClient, CircleClientSession, DebugMutex,
     DefaultAnisetteProvider, IDSNGMIdentity, IDSUser, IMClient, IdmsAuthListener, LoginState,
     VerifyBody,
     statuskit::{ChannelInterestToken, StatusKitClient},
@@ -72,6 +72,17 @@ pub(crate) enum Presence {
     /// Not signed in, or no stored credential to rebuild an account from, as of this instant.
     Unavailable(std::time::Instant),
     Ready(Arc<StatusKitClient<DefaultAnisetteProvider>>),
+}
+
+/// What the connection itself has to say, apart from what arrives over it. Called from protocol
+/// threads; must not block.
+#[uniffi::export(with_foreign)]
+pub trait ConnectionListener: Send + Sync + std::fmt::Debug {
+    /// Something has just come off the socket and is about to be decrypted. The packet wakes a
+    /// sleeping phone only for a moment, so this is the time to keep it awake.
+    fn on_push(&self);
+    /// The socket went down, or came back. Reconnecting is ours to do; this only reports it.
+    fn on_connection(&self, up: bool);
 }
 
 /// How long a failed presence build is trusted before it is tried again.
@@ -168,6 +179,12 @@ async fn open(
         return Err(error.into());
     }
 
+    // Subscribed before anything else touches the connection. Building the message client below is
+    // what asks Apple for the messages it has been holding, and every push is acknowledged as it
+    // comes off the socket whether or not anyone is listening. Subscribing after it, as this used
+    // to, lost whatever part of the backlog arrived in between: acknowledged, so never sent again.
+    let aps = api::subscribe_conn(&conn);
+
     let anisette = api::make_anisette(dir.clone(), &config, &conn).await;
     let idms = api::make_idms(&conn).await;
 
@@ -179,10 +196,7 @@ async fn open(
         _ => None,
     };
 
-    // Subscribe before returning, so pushes arriving between `connect` and the first `next_event`
-    // are buffered by the broadcast channel rather than dropped.
     let find_my_interest = conn.request_topics(&["com.apple.private.alloy.fmf", "com.apple.private.alloy.fmd"]).await;
-    let aps = api::subscribe_conn(&conn);
     let (local_tx, local_rx) = mpsc::channel(256);
 
     Ok(Arc::new(Session {
@@ -375,6 +389,49 @@ impl Session {
 
 #[uniffi::export(async_runtime = "tokio")]
 impl Session {
+    /// Report on the connection to `listener` until it is shut down.
+    pub async fn watch_connection(&self, listener: Arc<dyn ConnectionListener>) {
+        let mut pushes = api::subscribe_conn(&self.conn);
+        let mut state = self.conn.resource_state.subscribe();
+        // Holds neither the session nor the connection, so it cannot be what keeps them alive.
+        tokio::spawn(async move {
+            let mut was_up = true;
+            loop {
+                let (up, closed) = {
+                    let state = state.borrow_and_update();
+                    (matches!(&*state, ResourceState::Generated), matches!(&*state, ResourceState::Closed))
+                };
+                if up != was_up {
+                    was_up = up;
+                    listener.on_connection(up);
+                }
+                if closed {
+                    break;
+                }
+                tokio::select! {
+                    changed = state.changed() => if changed.is_err() { break },
+                    push = pushes.recv() => match push {
+                        Ok(APSMessage::Notification { .. }) | Err(broadcast::error::RecvError::Lagged(_)) => listener.on_push(),
+                        Ok(_) => {}
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    },
+                }
+            }
+        });
+    }
+
+    /// Whether Apple still answers on this connection, reconnecting if it does not. `force`
+    /// reconnects without asking, for when the network underneath has changed.
+    pub async fn check_connection(&self, force: bool) -> bool {
+        self.conn.check_alive(force).await
+    }
+
+    /// Close the push connection for good. `next_event` hands over what has already arrived and
+    /// then ends.
+    pub async fn shutdown(&self) {
+        self.conn.shutdown().await;
+    }
+
     /// Sign in with an Apple ID and password.
     pub async fn login(&self, apple_id: String, password: String) -> Result<LoginStep> {
         // Apple only accepts a lowercased Apple ID.
@@ -572,6 +629,26 @@ impl Session {
     pub async fn reregister(&self) -> Result<()> {
         let client = self.require_client().await?;
         api::do_reregister(&client).await?;
+        Ok(())
+    }
+
+    /// Sign this install out of Apple and forget everything that tied it to the account.
+    ///
+    /// Registers with no handles, so Apple stops routing messages and calls here, then sends the
+    /// account's sign-out events for iCloud, iMessage and FaceTime, which takes the device off the
+    /// account's device list. Both are best effort: a network failure must not leave the user unable
+    /// to sign out, so the local state (credential, registration, hardware identity) is wiped either
+    /// way. The session is unusable afterwards; the app builds a fresh one for the next setup.
+    pub async fn sign_out(&self) -> Result<()> {
+        let account =
+            api::restore_account(self.dir.clone(), &self.anisette, &self.config, &self.conn).await;
+        // `reset_state` signals a poller to stop; this session has none, so the receiver is dropped.
+        let (cancel, _) = mpsc::channel(1);
+        api::reset_state(&cancel, self.dir.clone(), &self.config, &self.conn, account, true, true)
+            .await
+            .map_err(|e| ImError::msg(format!("{e:#}")))?;
+        *self.client.lock().await = None;
+        self.forget_accounts().await;
         Ok(())
     }
 }

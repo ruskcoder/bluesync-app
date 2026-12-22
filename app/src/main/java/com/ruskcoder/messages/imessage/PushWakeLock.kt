@@ -41,8 +41,25 @@ class PushWakeLock(context: Context) {
         }
     }
 
+    /** Not counted, so each push that arrives extends the same hold rather than adding another. */
+    private val arrival: PowerManager.WakeLock? = runCatching {
+        power?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, ARRIVAL_TAG)?.apply { setReferenceCounted(false) }
+    }.getOrNull()
+
+    /**
+     * Keeps the CPU up for the next few seconds, from the moment a push comes off the socket.
+     *
+     * [holding] starts only once an event has been decrypted and handed over. This covers the part
+     * before it, which the packet's own wake-up is too short for.
+     */
+    fun arrived() {
+        runCatching { arrival?.acquire(ARRIVAL_MS) }
+    }
+
     private companion object {
         const val TAG = "messages:push"
+        const val ARRIVAL_TAG = "messages:push-arrival"
+        const val ARRIVAL_MS = 8_000L
 
         /**
          * The ceiling on one event's processing, not an expectation of it. Long enough to cover a

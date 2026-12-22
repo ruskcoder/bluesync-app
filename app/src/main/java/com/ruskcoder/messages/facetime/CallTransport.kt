@@ -55,8 +55,12 @@ interface CallTransport {
      */
     fun sendAudio(payload: AudioPayload, frame: ByteArray, samples: Long)
 
-    /** Ask one remote stream for an IDR, after a decoder was (re)created mid-stream or lost data. */
-    fun requestRemoteKeyFrame(participant: Long, source: VideoSource)
+    /**
+     * Ask one remote stream for a frame to decode from: an IDR, after a decoder was (re)created
+     * mid-stream; or with [recovery], after a lost frame, the sender's own recovery frame built
+     * on a long-term reference, which is how an iPhone asks.
+     */
+    fun requestRemoteKeyFrame(participant: Long, source: VideoSource, recovery: Boolean = false)
 
     /** The audio payload this transport sends with, chosen by the protocol side. */
     val sendAudioPayload: AudioPayload
@@ -71,7 +75,12 @@ interface CallMediaSink {
     fun onVideoConfig(participant: Long, source: VideoSource, codec: VideoCodec, parameterSets: ByteArray, width: Int, height: Int)
 
     /** One complete Annex-B access unit for a remote stream. */
-    fun onVideoSample(participant: Long, source: VideoSource, data: ByteArray, ptsUs: Long)
+    /**
+     * One complete Annex-B access unit for a remote stream. [lost]: a frame it builds on never
+     * arrived (by the sender's own frame numbering), so it must not be decoded. [recovers]: built
+     * only on a long-term reference that did arrive, so decoding can resume on it.
+     */
+    fun onVideoSample(participant: Long, source: VideoSource, data: ByteArray, ptsUs: Long, lost: Boolean = false, recovers: Boolean = false)
 
     /** The sender's camera orientation, clockwise degrees (0, 90, 180, 270). */
     fun onVideoRotation(participant: Long, degrees: Int)

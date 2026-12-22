@@ -64,6 +64,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
     override fun onStart() {
         super.onStart()
         (application as MessagesApp).container.appVisible.value = true
+        (application as MessagesApp).container.checkConnection()
     }
 
     override fun onStop() {

@@ -194,6 +194,8 @@ fun GoogleBubble(
                     metaColor = colors.meta,
                     topStart = topStartRadius,
                     topEnd = topEndRadius,
+                    thumbnail = replyTo.thumbnail,
+                    video = replyTo.video,
                 )
             }
             Column(

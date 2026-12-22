@@ -12,6 +12,7 @@ import com.ruskcoder.messages.imessage.Handles
 import com.ruskcoder.messages.imessage.AttachmentTransfers
 import com.ruskcoder.messages.imessage.IMessageSender
 import com.ruskcoder.messages.imessage.MessageNotifications
+import com.ruskcoder.messages.imessage.PushService
 import com.ruskcoder.messages.imessage.PushWakeLock
 import com.ruskcoder.messages.imessage.IMessageService
 import com.ruskcoder.messages.imessage.IMessageSyncer
@@ -266,6 +267,15 @@ class AppContainer(context: Context) {
     fun refreshAddressBook() {
         if (!syncerDelegate.isInitialized()) return
         applicationScope.launch { imessageSyncer.refreshAddressBook() }
+    }
+
+    /**
+     * Opening the app is somebody looking for their messages, so make sure the connection is not
+     * merely claiming to work. A no-op before the syncer exists, for the reason above.
+     */
+    fun checkConnection(force: Boolean = false) {
+        if (!syncerDelegate.isInitialized() || !PushService.isRunning) return
+        applicationScope.launch { runCatching { imessageSyncer.checkConnection(force) } }
     }
 
     val imessageSender: IMessageSender by lazy {

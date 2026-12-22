@@ -195,15 +195,16 @@ private fun GroupTile(item: Attachment, modifier: Modifier, overflow: Int = 0, r
     // read as a broken photo for as long as it took to arrive, and for good when it never did.
     val uri = item.mediaUri()
     var loaded by remember(uri) { mutableStateOf(false) }
+    val placeholder = !loaded && rememberPlaceholderDue(uri)
     val tileShape = RoundedCornerShape(radius)
     val outline = LocalMediaOutline.current
     Box(
         modifier = modifier
             .clip(tileShape)
-            .then(if (loaded) Modifier else Modifier.border(1.5.dp, outline, tileShape)),
+            .then(if (!placeholder) Modifier else Modifier.border(1.5.dp, outline, tileShape)),
         contentAlignment = Alignment.Center,
     ) {
-        if (!loaded) {
+        if (placeholder) {
             Icon(
                 if (item is Attachment.Video) Icons.Default.Videocam else Icons.Default.Image,
                 contentDescription = null,

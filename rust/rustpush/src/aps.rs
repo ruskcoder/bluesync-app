@@ -1,5 +1,5 @@
 
-use std::{borrow::BorrowMut, cmp::min, collections::{HashMap, VecDeque}, fmt::Debug, hash::{DefaultHasher, Hash, Hasher}, io::{Cursor, Read, Write}, marker::PhantomData, net::ToSocketAddrs, ops::Index, sync::{Arc, Weak, atomic::{AtomicU32, AtomicU64, Ordering}}, time::{Duration, SystemTime}};
+use std::{borrow::BorrowMut, cmp::min, collections::{HashMap, VecDeque}, fmt::Debug, hash::{DefaultHasher, Hash, Hasher}, io::{Cursor, Read, Write}, marker::PhantomData, ops::Index, sync::{Arc, Weak, atomic::{AtomicU32, AtomicU64, Ordering}}, time::{Duration, SystemTime}};
 
 use backon::ExponentialBuilder;
 use deku::prelude::*;
@@ -16,7 +16,7 @@ use tokio_rustls::{TlsAcceptor, TlsConnector, client::TlsStream, rustls::pki_typ
 use async_recursion::async_recursion;
 use tokio_util::task::AbortOnDropHandle;
 
-use crate::{OSConfig, PushError, activation::activate, auth::{NonceType, do_ids_signature, generate_nonce}, imessage::messages, statuskit::statuskitp::{Channel, SubscribeToChannel, SubscribedTopic}, util::{APNS_BAG, BinaryReadExt, DebugMutex, DebugRwLock, KeyPair, KeyPairNew, Resource, ResourceManager, base64_encode, bin_deserialize, bin_deserialize_opt, bin_serialize, bin_serialize_opt, decode_hex, encode_hex, get_bag, plist_to_bin}};
+use crate::{OSConfig, PushError, activation::activate, auth::{NonceType, do_ids_signature, generate_nonce}, imessage::messages, statuskit::statuskitp::{Channel, SubscribeToChannel, SubscribedTopic}, util::{APNS_BAG, BinaryReadExt, DebugMutex, DebugRwLock, KeyPair, KeyPairNew, Resource, ResourceManager, ResourceState, base64_encode, bin_deserialize, bin_deserialize_opt, bin_serialize, bin_serialize_opt, decode_hex, encode_hex, get_bag, plist_to_bin}};
 
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1215,6 +1215,23 @@ const APNS_PORT: u16 = 5223;
 /// How long an answer over the push connection is waited for, unless the caller says otherwise.
 const WAIT_PATIENCE: Duration = Duration::from_secs(30);
 
+/// The longest any one stage of opening the socket may take. None of them has a limit of its own
+/// that is any use here: a TLS handshake on a network that swallows packets waits forever, and
+/// nothing is received for as long as it does.
+const OPEN_STAGE_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// The longest a write may block. A socket whose other end is gone accepts writes until its buffer
+/// fills and then blocks for as long as the kernel keeps retransmitting, holding the lock that a
+/// reconnect needs in order to replace it.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(15);
+
+async fn within<T, E: Into<PushError>>(limit: Duration, what: &str, work: impl std::future::Future<Output = Result<T, E>>) -> Result<T, PushError> {
+    match tokio::time::timeout(limit, work).await {
+        Ok(result) => result.map_err(Into::into),
+        Err(_) => Err(std::io::Error::new(std::io::ErrorKind::TimedOut, format!("{what} timed out")).into()),
+    }
+}
+
 async fn open_socket() -> Result<(TlsStream<TcpStream>, Option<APSPackedEncoder>, Option<APSPackedDecoder>), PushError> {
     let mut root_store = RootCertStore::empty();
     for der in [
@@ -1232,15 +1249,17 @@ async fn open_socket() -> Result<(TlsStream<TcpStream>, Option<APSPackedEncoder>
     config.check_selected_alpn = false;
     let connector = TlsConnector::from(Arc::new(config));
     
-    let hostcount = get_bag(APNS_BAG, "APNSCourierHostcount").await?.as_unsigned_integer().unwrap();
-    let hostname = get_bag(APNS_BAG, "APNSCourierHostname").await?.into_string().unwrap();
+    let hostcount = within(OPEN_STAGE_TIMEOUT, "push bag", get_bag(APNS_BAG, "APNSCourierHostcount")).await?.as_unsigned_integer().unwrap();
+    let hostname = within(OPEN_STAGE_TIMEOUT, "push bag", get_bag(APNS_BAG, "APNSCourierHostname")).await?.into_string().unwrap();
 
     let domain = format!("{}-{}", rand::thread_rng().gen_range(1..hostcount), hostname);
     
     let dnsname = ServerName::try_from(hostname).unwrap();
     
-    let stream = TcpStream::connect((domain.as_str(), APNS_PORT).to_socket_addrs()?.next().unwrap()).await?;
-    let stream = connector.connect(dnsname, stream).await?;
+    // Resolved by tokio rather than with `to_socket_addrs`, which blocks a runtime thread for as
+    // long as the lookup takes and cannot be timed out.
+    let stream = within(OPEN_STAGE_TIMEOUT, "push connect", TcpStream::connect((domain.as_str(), APNS_PORT))).await?;
+    let stream = within(OPEN_STAGE_TIMEOUT, "push handshake", connector.connect(dnsname, stream)).await?;
 
     let mut encoder = None;
     let mut decoder = None;
@@ -1624,6 +1643,55 @@ impl APSConnectionResource {
         self.manager.lock().await.as_ref().and_then(|manager| manager.upgrade())
     }
 
+    /// Finds out whether the connection really works, and replaces it if it does not.
+    ///
+    /// The keepalive in [`new`](Self::new) runs on a timer that stands still while a phone sleeps,
+    /// so a connection that dies then is not missed until the phone has been awake for a minute or
+    /// two. This is the same question asked on demand, by whoever has a reason to wonder. `force`
+    /// skips the question: the network has changed and the old socket is gone either way.
+    ///
+    /// Everything subscribed to this connection stays subscribed across the replacement.
+    pub async fn check_alive(&self, force: bool) -> bool {
+        // Short enough to leave room for a reconnect inside the few seconds of network that Doze
+        // grants with an alarm.
+        const PONG_PATIENCE: Duration = Duration::from_secs(6);
+        const RECONNECT_PATIENCE: Duration = Duration::from_secs(25);
+
+        let Some(manager) = self.get_manager().await else { return false };
+        let mut regenerated = manager.generated_signal.subscribe();
+        let up = matches!(&*manager.resource_state.borrow(), ResourceState::Generated);
+        if up && !force {
+            let receiver = self.subscribe().await;
+            let ponged = tokio::time::timeout(PONG_PATIENCE, async {
+                self.send(APSMessage::Ping).await?;
+                self.wait_for(receiver, |msg| if let APSMessage::Pong = msg { Some(()) } else { None }).await
+            }).await;
+            if matches!(ponged, Ok(Ok(()))) {
+                return true;
+            }
+            // Replaced by somebody else while we were asking.
+            if regenerated.try_recv().is_ok() {
+                return true;
+            }
+            warn!("push connection did not answer; reconnecting");
+        }
+        manager.request_update_now().await;
+        matches!(
+            tokio::time::timeout(RECONNECT_PATIENCE, regenerated.recv()).await,
+            Ok(Ok(()) | Err(RecvError::Lagged(_)))
+        )
+    }
+
+    /// Ends the connection for good. Left to its reference count, one that something still held
+    /// would stay connected with the same token as its replacement, and acknowledge messages that
+    /// nobody was reading any more.
+    pub async fn shutdown(&self) {
+        if let Some(manager) = self.get_manager().await {
+            manager.close();
+        }
+        *self.socket.lock().await = None;
+    }
+
     async fn do_reload(&self) {
         let Some(manager) = self.get_manager().await else { return };
         manager.request_update().await;
@@ -1645,7 +1713,7 @@ impl APSConnectionResource {
             encoder.encode_message(message.to_packed_raw(), Cursor::new(&mut buf))?;
             
             debug!("Sendin2g {:?}", encode_hex(&buf));
-            socket.0.write_all(&buf).await
+            within(WRITE_TIMEOUT, "push write", socket.0.write_all(&buf)).await
         } else {
             let mut raw = message.to_raw();
             for message in &mut raw.body {
@@ -1653,14 +1721,14 @@ impl APSConnectionResource {
             }
             raw.update()?;
             let text = raw.to_bytes()?;
-            socket.0.write_all(&text).await
+            within(WRITE_TIMEOUT, "push write", socket.0.write_all(&text)).await
         };
         drop(socket_guard);
         
         if let Err(e) = write_result {
             error!("Failed to write to socket!");
             self.do_reload().await;
-            return Err(e.into());
+            return Err(e);
         }
         Ok(())
     }

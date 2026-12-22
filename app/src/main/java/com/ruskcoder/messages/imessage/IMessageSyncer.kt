@@ -37,7 +37,6 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -108,8 +107,11 @@ class IMessageSyncer(
 
     private var job: Job? = null
 
-    /** Serialises [reconnect] against itself, so two triggers arriving together are one rebuild. */
-    private val reconnectMutex = Mutex()
+    /** Keeps triggers that arrive together from each replacing the connection the last one made. */
+    private val checkMutex = Mutex()
+
+    /** Checks failed in a row. Guarded by [checkMutex]. */
+    private var failedChecks = 0
 
     /** Address book, loaded on start and re-read on demand; used to name handles. */
     private var addressBook: List<Contact> = emptyList()
@@ -132,7 +134,35 @@ class IMessageSyncer(
     /** The split-conversation repair runs once per process, the first time handles are known. */
     private var repaired = false
 
+    /**
+     * Events waiting to be written down.
+     *
+     * Filing an event is ordinary work — database writes, notifications, an attachment fetch — and
+     * the Rust reader decrypts nothing until the collector returns, so doing it in the reader means
+     * the socket is not read at all while a message is being stored. The queue keeps the reader
+     * free to pull the next push; one consumer keeps the order events arrived in.
+     *
+     * It outlives any one connection. Everything in it has already been acknowledged to Apple and
+     * will not be sent again, so emptying it along with a reader that was being replaced lost
+     * messages.
+     */
+    private val inbox = Channel<IncomingEvent>(Channel.UNLIMITED)
+    private var filing: Job? = null
+
+    private suspend fun fileEvents() {
+        for (event in inbox) {
+            // One bad push must not take the consumer down with it. Under a wake lock, because
+            // everything after the socket read is ordinary work the device is otherwise free to
+            // sleep through — see [PushWakeLock].
+            val filed = wakeLock?.holding { runCatching { apply(event) } }
+                ?: runCatching { apply(event) }
+            filed.onFailure { Log.w(TAG, "failed to apply $event", it) }
+        }
+    }
+
+    @Synchronized
     fun start() {
+        if (filing?.isActive != true) filing = scope.launch { fileEvents() }
         if (job?.isActive == true) return
         job = scope.launch {
             ensureLocalHandles()
@@ -182,65 +212,43 @@ class IMessageSyncer(
             // connection — and also finishes immediately if setup has not completed yet. Either way
             // it has to be picked up again, or the app goes quiet for the rest of the process's
             // life without anything looking wrong.
-            // Filing an event is ordinary work — database writes, notifications, an attachment
-            // fetch — and the Rust reader decrypts nothing until the collector returns, so doing it
-            // in the reader means the socket is not read at all while a message is being stored.
-            // An indicator that arrives behind a slow message is delivered that late, which is how
-            // typing came to feel a second or two behind the other end. The queue keeps the reader
-            // free to pull the next push; one consumer keeps the order events arrived in.
-            val inbox = Channel<IncomingEvent>(Channel.UNLIMITED)
-            val filing = launch {
-                for (event in inbox) {
-                    // One bad push must not take the consumer down with it. Under a wake lock,
-                    // because everything after the socket read is ordinary work the device is
-                    // otherwise free to sleep through — see [PushWakeLock].
-                    val filed = wakeLock?.holding { runCatching { apply(event) } }
-                        ?: runCatching { apply(event) }
-                    filed.onFailure { Log.w(TAG, "failed to apply $event", it) }
-                }
-            }
-            try {
-                while (isActive) {
-                    // Renewed per session rather than once per process: the interest is held on the
-                    // push socket, so a reconnection that replaced that socket left us subscribed to
-                    // nothing. Cheap, and silent on an account that cannot have presence at all.
-                    subscribeFocusStatus()
-                    // FaceTime listens on the session's own push socket, so it follows the session.
+            while (isActive) {
+                // Both follow the session: FaceTime listens on its push socket, and the Focus
+                // interest is held on it, so a new one has to be asked again. Beside the reader
+                // rather than ahead of it, because each can spend half a minute waiting on Apple,
+                // and the messages that piled up while disconnected are waiting to be read.
+                val extras = launch {
                     runCatching { service.startFaceTime() }
                         .onFailure { Log.w(TAG, "could not start FaceTime", it) }
-                    try {
-                        service.events.collect { event ->
-                            onEvent()
-                            // Typing is in-memory state and nothing else waits on it, so it skips
-                            // the queue entirely: it is worth nothing if it is not immediate, and
-                            // it must never be the event that holds up the ones behind it.
-                            if (event is IncomingEvent.Typing) {
-                                runCatching { receiveTyping(event) }
-                                    .onFailure { Log.w(TAG, "failed to apply $event", it) }
-                            } else {
-                                inbox.send(event)
-                            }
-                        }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        Log.w(TAG, "push reader failed", e)
-                    }
-
-                    // The socket that would have carried "they stopped" is gone, so every indicator
-                    // still up is a claim we can no longer stand behind. Dropped rather than left to
-                    // time out: a conversation that went on saying somebody was writing for the
-                    // length of a reconnection was the other half of the indicator feeling stuck.
-                    clearAllTyping()
-
-                    // The old session owns a socket that is already gone, so the next attempt has to
-                    // build a new one rather than reuse it.
-                    runCatching { service.invalidateSession() }
-                    delay(RECONNECT_DELAY_MS)
+                    subscribeFocusStatus()
                 }
-            } finally {
-                inbox.close()
-                filing.cancel()
+                try {
+                    // Ends with its session already discarded, so the next round opens a new one.
+                    service.events.collect { event ->
+                        onEvent()
+                        // Typing is in-memory state and nothing else waits on it, so it skips
+                        // the queue entirely: it is worth nothing if it is not immediate, and
+                        // it must never be the event that holds up the ones behind it.
+                        if (event is IncomingEvent.Typing) {
+                            runCatching { receiveTyping(event) }
+                                .onFailure { Log.w(TAG, "failed to apply $event", it) }
+                        } else {
+                            inbox.send(event)
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "push reader failed", e)
+                }
+                extras.cancel()
+
+                // The socket that would have carried "they stopped" is gone, so every indicator
+                // still up is a claim we can no longer stand behind. Dropped rather than left to
+                // time out: a conversation that went on saying somebody was writing for the
+                // length of a reconnection was the other half of the indicator feeling stuck.
+                clearAllTyping()
+                delay(RECONNECT_DELAY_MS)
             }
         }
     }
@@ -303,29 +311,36 @@ class IMessageSyncer(
     }
 
     /**
-     * Throw away the push connection and build a fresh one.
+     * Make sure messages can actually arrive, and see to it that they can if not.
      *
      * The reader cannot tell a quiet conversation from a dead socket. A connection that goes away
-     * without being closed — a Wi-Fi handover, a carrier NAT dropping an idle mapping, a captive
-     * portal — leaves `nextEvent()` blocked on a socket nothing will ever arrive on, and no amount
-     * of waiting recovers it: [start] sees a job that is still very much alive and returns, so even
-     * reopening the app leaves the app quietly receiving nothing until the process is killed. This
-     * is the way out, and the caller is whoever noticed the network move underneath us.
+     * without being closed — a Wi-Fi handover, a carrier NAT dropping an idle mapping, a phone that
+     * slept through its own keepalives — leaves `nextEvent()` waiting on a socket nothing will ever
+     * arrive on. So Apple is asked, and the socket replaced if no answer comes. The session stays,
+     * and with it everything already received and any call in progress.
      *
-     * The session is closed *before* the job is cancelled: the reader is parked in a blocking
-     * native call that no coroutine cancellation can interrupt, and closing the socket out from
-     * under it is what makes that call return.
+     * [force] replaces it without asking, for a network that is known to have changed.
+     *
+     * Suspends until it is settled, with the processor held awake, so an alarm can wait on it.
      */
-    fun reconnect() {
-        scope.launch {
-            reconnectMutex.withLock {
-                Log.i(TAG, "rebuilding push connection")
-                runCatching { service.invalidateSession() }
-                job?.cancelAndJoin()
-                job = null
-                start()
+    suspend fun checkConnection(force: Boolean = false): Boolean {
+        start()
+        val check: suspend () -> Boolean = {
+            checkMutex.withLock {
+                val alive = service.checkConnection(force)
+                failedChecks = if (alive) 0 else failedChecks + 1
+                if (!alive) Log.w(TAG, "push connection check failed ($failedChecks in a row)")
+                // The core has been given every chance to reconnect within the session it has.
+                if (failedChecks >= CHECKS_BEFORE_REBUILD) {
+                    failedChecks = 0
+                    Log.w(TAG, "rebuilding the push session")
+                    // Ends the reader, which opens a new session.
+                    service.invalidateSession()
+                }
+                alive
             }
         }
+        return wakeLock?.holding(check) ?: check()
     }
 
     /**
@@ -1549,6 +1564,9 @@ class IMessageSyncer(
          * open, short enough that coming back into coverage does not leave messages waiting.
          */
         const val RECONNECT_DELAY_MS = 5_000L
+
+        /** How many checks in a row may fail before the whole session is replaced, not just its socket. */
+        const val CHECKS_BEFORE_REBUILD = 3
 
         /**
          * How long a typing indicator survives without being renewed.

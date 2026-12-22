@@ -15,11 +15,11 @@ use std::{
     sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex, Weak},
 };
 
-use log::{info, warn};
+use log::{debug, info, warn};
 use rustpush::{
     avconference::{
         AVControlCommand, AVSession, AudioSender, ChannelFrame, ChannelMessage, ChannelType,
-        DecoderConfiguration, ImageDescription, VCControlData, VCGenerateKeyFrame, VideoRotation, VideoSender,
+        DecoderConfiguration, ImageDescription, VCControlData, VCGenerateKeyFrame, VideoFrameInfo, VideoRotation, VideoSender,
     },
     facetime::{FTClient, FTMember, FTMessage, FTMode, FTSession},
     APSMessage,
@@ -31,6 +31,8 @@ use super::{session::Session, ImError, Result};
 use crate::api::api;
 
 const CAMERA_GROUP: u32 = 1;
+/// How often each remote participant is asked for its stream group state.
+const STREAM_STATE_POLL: std::time::Duration = std::time::Duration::from_secs(1);
 const MIC_GROUP: u32 = 2;
 const SCREEN_GROUP: u32 = 3;
 /// System audio (`sysa`): what an iPhone plays while it shares its screen. Its own stream, AAC-ELD
@@ -84,8 +86,11 @@ pub trait CallEvents: Send + Sync + std::fmt::Debug {
     fn on_participants(&self, participants: Vec<CallMember>);
     /// New decoder configuration for a remote stream, as Annex-B parameter sets.
     fn on_video_config(&self, participant: u64, screen: bool, hevc: bool, parameter_sets: Vec<u8>, width: i32, height: i32);
-    /// One Annex-B access unit for a remote stream.
-    fn on_video_sample(&self, participant: u64, screen: bool, data: Vec<u8>, pts_us: i64);
+    /// One Annex-B access unit for a remote stream, judged by the sender's own frame numbering
+    /// (see [FrameChain]). `lost`: a frame it builds on never arrived, so it must not be decoded —
+    /// the decoder waits, and a recovery frame is asked for. `recovers`: predicted only from a
+    /// long-term reference that did arrive whole, so decoding can resume on it without an IDR.
+    fn on_video_sample(&self, participant: u64, screen: bool, data: Vec<u8>, pts_us: i64, lost: bool, recovers: bool);
     /// The remote camera's orientation, clockwise degrees.
     fn on_video_rotation(&self, participant: u64, degrees: i32);
     /// Which of a participant's video streams are on, from its stream group state. A stream that
@@ -507,6 +512,9 @@ struct Media {
     rx_audio_seen: Mutex<HashMap<u64, (std::time::Instant, u64)>>,
     /// Per participant: whether their microphone was last reported muted, so a change is sent once.
     remote_muted: Mutex<HashMap<u64, bool>>,
+    /// Each participant's stream group state as last reported, so a repeated answer to our
+    /// polling is not logged again.
+    remote_groups: Mutex<HashMap<u64, HashMap<u32, u8>>>,
 }
 
 impl Media {
@@ -848,7 +856,11 @@ impl FaceTimeCall {
 
     /// Ask one remote stream for an IDR, over the AV session's control channel. Throttled, since
     /// a decoder waiting on one asks on every frame it has to throw away.
-    pub async fn request_key_frame(&self, participant: u64, screen: bool) {
+    /// Ask a remote stream for a frame to decode from. With `recovery`, the sender's own recovery
+    /// path: a frame predicted from a long-term reference (FIR type 2), which is what an iPhone
+    /// asks for after a loss and costs far less than an IDR. Without it, an IDR forced past the
+    /// sender's throttling (type 4) — for a decoder that has nothing at all to build on.
+    pub async fn request_key_frame(&self, participant: u64, screen: bool, recovery: bool) {
         {
             let mut last = self.media.key_frame_requests.lock().unwrap();
             let now = std::time::Instant::now();
@@ -864,10 +876,12 @@ impl FaceTimeCall {
         let request = VCGenerateKeyFrame {
             stream_id,
             stream_group_id: u32::from_be_bytes(if screen { *b"scre" } else { *b"came" }),
-            fir_type: 4, // force an IDR past throttling
+            // 2: send an LTR frame; 4: force an IDR past throttling.
+            fir_type: if recovery { 2 } else { 4 },
         };
         match av.send_control_message(participant, VCControlData::GenerateKeyFrame(request)).await {
-            Ok(()) => info!("FaceTime: asked {participant} for a key frame (screen {screen}, stream {stream_id})"),
+            Ok(()) => info!("FaceTime: asked {participant} for a {} (screen {screen}, stream {stream_id})",
+                if recovery { "recovery frame" } else { "key frame" }),
             Err(err) => warn!("FaceTime: key frame request to {participant} failed: {err}"),
         }
     }
@@ -998,6 +1012,7 @@ impl FaceTimeCall {
 
         let incoming = Arc::downgrade(self);
         let rotations: Mutex<HashMap<u64, i32>> = Mutex::new(HashMap::new());
+        let chains: Mutex<HashMap<(u64, bool), FrameChain>> = Mutex::new(HashMap::new());
         let seen: Mutex<std::collections::HashSet<(u64, u32, bool)>> = Mutex::new(Default::default());
         av.frame_handler.configure_handler(Box::new(move |message| {
             let is_config = matches!(message.frame, ChannelFrame::Configuration(_));
@@ -1061,7 +1076,7 @@ impl FaceTimeCall {
             }
             let Some(call) = incoming.upgrade() else { return };
             let Some(events) = call.events() else { return };
-            deliver(&*events, &rotations, message);
+            deliver(&*events, &rotations, &chains, message);
         }));
         info!("FaceTime: media started for call {}", self.guid);
 
@@ -1071,6 +1086,33 @@ impl FaceTimeCall {
         };
         let session = Arc::downgrade(&av);
         drop(av);
+
+        // Asked rather than inferred. Which streams a participant is sending — the camera on,
+        // paused or off — is its stream group state, and the session announces changes to it. But
+        // an announcement can go missing (a camera turned off and the picture stayed frozen on its
+        // last frame), so the participant is asked for it outright, the way the session's own
+        // `FetchStreamGroupsState` request does it, and its answer is what the picture follows.
+        {
+            let call = Arc::downgrade(self);
+            let session = session.clone();
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(STREAM_STATE_POLL).await;
+                    let (Some(call), Some(av)) = (call.upgrade(), session.upgrade()) else { break };
+                    if call.current_state() == CallState::Ended {
+                        break;
+                    }
+                    let participants: std::collections::BTreeSet<u64> =
+                        call.media.remote_stream_ids.lock().unwrap().keys().map(|(participant, _)| *participant).collect();
+                    for participant in participants {
+                        if let Err(err) = av.send_control_message(participant, VCControlData::FetchStreamGroupState).await {
+                            debug!("FaceTime: asking {participant} for its stream state failed: {err}");
+                        }
+                    }
+                }
+            });
+        }
+
         let call = Arc::downgrade(self);
         tokio::spawn(async move {
             while let Some(command) = control.recv().await {
@@ -1180,8 +1222,11 @@ impl FaceTimeCall {
                 if let Some(events) = self.events() {
                     // 1 is on; 0 is off and 2 is paused (the camera toggled off mid-call).
                     let on = |group: u32| groups.get(&group) == Some(&1);
-                    info!("FaceTime: participant {participant} stream groups {groups:?} (system audio {})",
-                        if on(SYSTEM_AUDIO_GROUP) { "on" } else { "off" });
+                    let changed = self.media.remote_groups.lock().unwrap().insert(participant as u64, groups.clone()).as_ref() != Some(&groups);
+                    if changed {
+                        info!("FaceTime: participant {participant} stream groups {groups:?} (system audio {})",
+                            if on(SYSTEM_AUDIO_GROUP) { "on" } else { "off" });
+                    }
                     events.on_remote_video_state(participant as u64, on(CAMERA_GROUP), on(SCREEN_GROUP));
                     // The microphone group read the way the camera's is: anything but on is muted.
                     // Unconfirmed as an iPhone's mute: in a one-to-one call it stayed on (1) while
@@ -1299,7 +1344,115 @@ impl FaceTimeCall {
     }
 }
 
-fn deliver(events: &dyn CallEvents, rotations: &Mutex<HashMap<u64, i32>>, message: ChannelMessage) {
+/// What to do with one remote video frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Verdict {
+    Decode,
+    /// Built on something that never arrived.
+    Lost,
+    /// The first frame after a loss that can be decoded: predicted from a long-term reference
+    /// the decoder has.
+    Recovers,
+    /// Older than, or the same as, a frame already passed on — late or repeated.
+    Stale,
+}
+
+/// Whether the chain of frames a remote stream's decoder is building on is whole.
+///
+/// Judged the way the sender numbers its frames rather than by packet sequence: every frame's RTP
+/// extension carries the sender's frame counter, so a gap there is a frame that never arrived.
+/// Packet sequence gaps are not that — FEC parity packets take sequence numbers and never reach
+/// the frame builder, and a frame repaired by FEC or a retransmission is whole.
+///
+/// Recovery follows the sender's own scheme. FaceTime video keeps long-term references (LTR), and
+/// a frame predicted from one carries that reference's RTP timestamp in its extension. If that
+/// reference was decoded on a whole chain, so can this frame be, and there is no need to wait
+/// for an IDR.
+#[derive(Default)]
+struct FrameChain {
+    /// The SSRC and frame number of the last frame passed on.
+    last: Option<(u32, u16)>,
+    broken: bool,
+    /// RTP timestamps of frames decoded while the chain was whole, newest last.
+    intact: std::collections::VecDeque<u32>,
+    ltr_logged: u32,
+}
+
+impl FrameChain {
+    fn judge(&mut self, info: Option<VideoFrameInfo>, timestamp: u32, key: bool) -> Verdict {
+        let verdict = self.judge_inner(info, key);
+        if matches!(verdict, Verdict::Decode | Verdict::Recovers) {
+            self.intact.push_back(timestamp);
+            while self.intact.len() > 256 {
+                self.intact.pop_front();
+            }
+        }
+        verdict
+    }
+
+    fn judge_inner(&mut self, info: Option<VideoFrameInfo>, key: bool) -> Verdict {
+        let Some(info) = info else {
+            // No extension to go by (older senders): only a key frame mends a broken chain.
+            if key {
+                self.broken = false;
+            }
+            return if self.broken { Verdict::Lost } else { Verdict::Decode };
+        };
+        if let Some(r) = info.ltr_timestamp {
+            if self.ltr_logged < 40 {
+                self.ltr_logged += 1;
+                info!("FaceTime: rx frame {} on ssrc {} references LTR ts {r} (ltr bits {:#x}, have it: {}, chain broken: {})",
+                    info.sequence, info.ssrc, info.ltr_bits, self.intact.contains(&r), self.broken);
+            }
+        }
+        match self.last {
+            Some((ssrc, sequence)) if ssrc == info.ssrc => {
+                let ahead = info.sequence.wrapping_sub(sequence);
+                if ahead == 0 || ahead >= 0x8000 {
+                    return Verdict::Stale;
+                }
+                if ahead > 1 && !key && !self.broken {
+                    info!("FaceTime: rx video frames {}..{} on ssrc {} never arrived", sequence.wrapping_add(1), info.sequence, info.ssrc);
+                    self.broken = true;
+                }
+            }
+            // A new SSRC is a new encoder stream with a count of its own: nothing before it is a
+            // reference for it, so it starts on a key frame or not at all.
+            Some(_) if !key && !self.broken => {
+                info!("FaceTime: rx video switched to ssrc {} mid-stream (frame {})", info.ssrc, info.sequence);
+                self.broken = true;
+            }
+            _ => {}
+        }
+        self.last = Some((info.ssrc, info.sequence));
+        if key {
+            self.broken = false;
+            return Verdict::Decode;
+        }
+        if self.broken {
+            if let Some(reference) = info.ltr_timestamp {
+                if self.intact.contains(&reference) {
+                    info!("FaceTime: rx video frame {} recovers from LTR ts {reference}", info.sequence);
+                    self.broken = false;
+                    return Verdict::Recovers;
+                }
+            }
+            return Verdict::Lost;
+        }
+        Verdict::Decode
+    }
+}
+
+/// Whether an access unit is a key frame: an IRAP picture for HEVC, an IDR slice for H.264.
+fn is_key_frame(data: &[u8], hevc: bool) -> bool {
+    if hevc {
+        is_hevc_irap(data)
+    } else {
+        nal_units(data).any(|nal| nal[0] & 0x1f == 5)
+    }
+}
+
+fn deliver(events: &dyn CallEvents, rotations: &Mutex<HashMap<u64, i32>>, chains: &Mutex<HashMap<(u64, bool), FrameChain>>, message: ChannelMessage) {
     let participant = message.stream.participant;
     match message.stream.stream_index {
         // camera (U1 and group), screen
@@ -1323,7 +1476,13 @@ fn deliver(events: &dyn CallEvents, rotations: &Mutex<HashMap<u64, i32>>, messag
                 }
                 ChannelFrame::Sample(data) => {
                     let pts_us = message.timestamp as i64 * 1_000_000 / clock.max(1);
-                    events.on_video_sample(participant, screen, data, pts_us);
+                    let key = is_key_frame(&data, !matches!(message.r#type, ChannelType::H264));
+                    let verdict = chains.lock().unwrap().entry((participant, screen)).or_default()
+                        .judge(message.video_frame, message.timestamp, key);
+                    if verdict == Verdict::Stale {
+                        return;
+                    }
+                    events.on_video_sample(participant, screen, data, pts_us, verdict == Verdict::Lost, verdict == Verdict::Recovers);
                 }
             }
         }

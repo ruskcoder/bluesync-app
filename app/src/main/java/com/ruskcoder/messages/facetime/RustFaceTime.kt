@@ -116,8 +116,8 @@ class RustCallTransport(private val call: FaceTimeCall) : CallTransport {
         call.sendAudio(payload.rtpType.toUByte(), frame, samples, payload.sampleRate.toUInt())
     }
 
-    override fun requestRemoteKeyFrame(participant: Long, source: VideoSource) {
-        scope.launch { call.requestKeyFrame(participant.toULong(), source == VideoSource.SCREEN) }
+    override fun requestRemoteKeyFrame(participant: Long, source: VideoSource, recovery: Boolean) {
+        scope.launch { call.requestKeyFrame(participant.toULong(), source == VideoSource.SCREEN, recovery) }
     }
 
     private fun signal(what: String, block: suspend () -> Unit) {
@@ -172,8 +172,8 @@ class RustCallTransport(private val call: FaceTimeCall) : CallTransport {
             )
         }
 
-        override fun onVideoSample(participant: ULong, screen: Boolean, data: ByteArray, ptsUs: Long) {
-            sink.onVideoSample(participant.toLong(), if (screen) VideoSource.SCREEN else VideoSource.CAMERA, data, ptsUs)
+        override fun onVideoSample(participant: ULong, screen: Boolean, data: ByteArray, ptsUs: Long, lost: Boolean, recovers: Boolean) {
+            sink.onVideoSample(participant.toLong(), if (screen) VideoSource.SCREEN else VideoSource.CAMERA, data, ptsUs, lost, recovers)
         }
 
         override fun onVideoRotation(participant: ULong, degrees: Int) {

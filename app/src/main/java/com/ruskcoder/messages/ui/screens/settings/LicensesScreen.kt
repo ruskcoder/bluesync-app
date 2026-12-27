@@ -73,7 +73,9 @@ private const val REPO = "https://github.com/ruskcoder/bluesync-app"
 /** The app's own license, and assets it carries under someone else's. Links, not copies. */
 private val OWN = listOf(
     Component("BlueSync", "", "SSPL-1.0", emptyList(), "$REPO/blob/main/LICENSE"),
-    Component("OpenPigeon game posters", "", "AGPL-3.0", emptyList(), "$REPO/blob/main/NOTICE.md"),
+    Component("OpenPigeon game posters and Cryption", "", "AGPL-3.0", emptyList(), "$REPO/blob/main/NOTICE.md"),
+    Component("OpenBubbles keystore and extension interfaces", "", "Apache-2.0", emptyList(), "$REPO/blob/main/NOTICE.md"),
+    Component("pypush", "", "SSPL-1.0", emptyList(), "$REPO/blob/main/NOTICE.md"),
 )
 
 private const val CardRadius = 22

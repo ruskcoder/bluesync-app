@@ -16,7 +16,7 @@ iMessage on Android: chats, groups and FaceTime. Requires a Mac for setup.
 Message and call your friends on iPhone, right from your Android phone.
 
 - Use iMessage from your Android device
-- Talks directly to Apple: no server in between, and the Mac is only needed once
+- Your messages go straight to Apple, and the Mac is only needed once
 - Reply to messages, react with tapbacks, edit and unsend
 - See typing indicators, delivered and read receipts
 - Send photos, videos, files, voice messages and Genmoji
@@ -32,11 +32,11 @@ Requirements:
 - An Apple Account
 - One-time access to a Mac to activate the app
 
-Not affiliated with or supported by Apple.
+Not affiliated with or supported by Apple. iMessage and FaceTime are trademarks of Apple Inc.
 
 Links:
 - Source code: https://github.com/ruskcoder/bluesync-app
-- Privacy policy: (add the hosted URL)
+- Privacy policy: https://github.com/ruskcoder/bluesync-app/blob/main/PRIVACY.md
 
 Sensitive permissions:
 - Microphone and camera: only for FaceTime calls, voice messages, video and scanning the setup code.

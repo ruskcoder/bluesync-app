@@ -84,12 +84,9 @@ jobs:
         run: >
           ./gradlew :app:bundleRelease --no-daemon --stacktrace
           -PversionCode=${{ github.run_number }}
-          -PversionName=1.0.${{ github.run_number }}
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: app-release-aab
-          path: app/build/outputs/bundle/release/*.aab
+      # The bundle is never uploaded as a workflow artifact: this repository is public, so anyone signed
+      # in to GitHub could download it, and it contains the private build inputs.
 
       - name: Check for Play credentials
         id: play

@@ -51,7 +51,8 @@ import javax.crypto.spec.PSource
 /**
  * Hardware-backed key storage for the Rust core.
  *
- * Ported from OpenBubbles, which is where this belongs: the Android Keystore's rules about which
+ * Ported from OpenBubbles (github.com/OpenBubbles/openbubbles-app, Apache License 2.0) and modified for
+ * BlueSync; see NOTICE.md. That is where this belongs: the Android Keystore's rules about which
  * key types, digests and paddings a given device actually supports are learned the hard way, and
  * `rustpush` stores the IDS identity through this — get it wrong and registration is lost on the
  * next launch rather than failing loudly.

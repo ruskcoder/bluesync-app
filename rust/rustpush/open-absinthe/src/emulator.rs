@@ -8,7 +8,8 @@
 //!
 //! The identity the emulated code reads about "this machine" — via sysctl and the IORegistry — is
 //! whatever we choose to answer, which is what lets a phone present a stored Mac's identity without
-//! that Mac ever being present. This is a direct port of the Python reference in `nac-research/`.
+//! that Mac ever being present. This is a port of pypush's Python emulator
+//! (github.com/JJTech0130/pypush, SSPL-1.0); see NOTICE.md.
 
 use std::collections::HashMap;
 

@@ -1,5 +1,56 @@
 # Notices
 
+BlueSync is distributed under the Server Side Public License v1 (see `LICENSE`). It contains the
+third-party work below, which keeps its own copyright and terms.
+
+## Modified third-party code
+
+### rustpush
+
+`rust/rustpush/` is a **modified** copy of **rustpush** (<https://github.com/OpenBubbles/rustpush>), by
+the OpenBubbles developers, under the Server Side Public License v1 (`rust/rustpush/LICENSE`). The
+exception in `rust/rustpush/LICENSE.exceptions` is granted to OpenBubbles only and does not apply to
+BlueSync.
+
+It was first published here on 2026-10-13 and brought up to upstream commit `b3c96c2` on 2026-10-17.
+BlueSync has modified it since 2026-10-13, including sign-in and activation, FaceTime, iCloud,
+message handling and the `open-absinthe` crate. The git history of `rust/rustpush/` records each
+change and its date.
+
+### apple-private-apis
+
+`rust/rustpush/apple-private-apis/` is a **modified** copy of **apple-private-apis**
+(<https://github.com/OpenBubbles/apple-private-apis>, from
+<https://github.com/SideStore/apple-private-apis>), under the Mozilla Public License 2.0. The files
+taken from it, and BlueSync's changes to them in `icloud-auth` and `omnisette`, stay under that
+license.
+
+### pypush
+
+`rust/rustpush/open-absinthe/src/emulator.rs` is a Rust port of the validation-data emulator in
+**pypush** (<https://github.com/JJTech0130/pypush>), under the Server Side Public License v1. Added
+here on 2026-12-15.
+
+### OpenBubbles app
+
+`app/src/main/java/com/ruskcoder/messages/imessage/AndroidNativeKeystore.kt` is a **modified** copy
+of the file of the same name in the **OpenBubbles app**
+(<https://github.com/OpenBubbles/openbubbles-app>), and the interfaces under
+`app/src/main/aidl/com/bluebubbles/messaging/` are copied from it unmodified. Both are under the
+Apache License 2.0 (<https://www.apache.org/licenses/LICENSE-2.0>).
+
+### OpenPigeon
+
+`app/src/main/java/com/ruskcoder/messages/games/Cryption.kt` is a **modified** port of `Cryption.kt`
+from **OpenPigeon** (<https://github.com/OpenBubbles/OpenPigeon>), Copyright (C) 2023-2026 OpenPigeon
+Contributors, as published under AGPL-3.0 at the `v1-final-agpl` tag.
+
+### Unicorn Engine
+
+Builds that include the validation backend link **Unicorn Engine 2.1.5**
+(<https://github.com/unicorn-engine/unicorn/tree/2.1.5>), under the GNU General Public License v2
+(`rust/vendor/unicorn-engine-sys/COPYING`).
+
 ## Third-party assets
 
 ### OpenPigeon game posters
@@ -41,6 +92,12 @@ git show v1-final-agpl:app/src/main/res/drawable/<name> > app/src/main/assets/ga
 | `game_posters/darts.png` | `res/drawable/darts.png` |
 
 The same rule the pigeon project records in its own `NOTICE.md` applies here.
+
+## Trademarks
+
+iMessage, FaceTime, Find My, iCloud, iPhone and Mac are trademarks of Apple Inc. They are used here
+only to say what BlueSync works with. BlueSync is not affiliated with, endorsed by or supported by
+Apple, BlueBubbles, OpenBubbles or OpenPigeon.
 
 ## Open source licenses in the app
 

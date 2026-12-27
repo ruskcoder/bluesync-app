@@ -31,12 +31,13 @@ if [ -n "$staged" ]; then
     known=''
     [ -d private ] && known=$(cd private && git ls-files -s 2>/dev/null |
         grep -E -i 'IMDAppleServices|prebuilt/|rustpush-certs/' | awk '{print $2}')
+    # Each pipe below is read to its end: closing one early makes git print "unable to stream".
     found=$(echo "$staged" | while IFS= read -r f; do
         blob=$(git rev-parse -q --verify ":$f") || continue
         if [ -n "$known" ] && echo "$known" | grep -qx "$blob"; then echo "$f"; continue; fi
-        magic=$(git cat-file blob "$blob" | head -c 4 | od -An -tx1 | tr -d ' \n')
+        magic=$(git cat-file blob "$blob" | { head -c 4; cat >/dev/null; } | od -An -tx1 | tr -d ' \n')
         if [ "$magic" = cffaedfe ]; then echo "$f"; continue; fi
-        git cat-file blob "$blob" | grep -q -a -E -e '-----BEGIN ([A-Z]+ )?PRIVATE KEY-----' && echo "$f"
+        git cat-file blob "$blob" | grep -a -E -e '-----BEGIN ([A-Z]+ )?PRIVATE KEY-----' >/dev/null && echo "$f"
     done)
     found=$(echo "$found" | grep -v -x 'scripts/check-no-private.sh' | sed '/^$/d')
     if [ -n "$found" ]; then

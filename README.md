@@ -14,8 +14,6 @@ It talks straight to Apple, and you only need a Mac once, for setup.
 [![License: SSPL v1](https://img.shields.io/badge/license-SSPL_v1-2B6FF0)](LICENSE)
 [![Stars](https://img.shields.io/github/stars/ruskcoder/bluesync-app?label=stars&color=E3A008)](https://github.com/ruskcoder/bluesync-app)
 
-<a href="https://github.com/ruskcoder/bluesync-app/releases/latest"><img src="docs/readme/download.png" alt="Download the app" width="320"></a>
-
 **[Get started](#get-started)** · **[Features](#features)** · **[How it works](#how-it-works)** · **[Q&A](#qa)** · **[Build it](#building-from-source)** · **[Web client](https://bluesync.ruskcoder.dev/)**
 
 <img src="docs/readme/tour.webp" alt="A tour of BlueSync: chats, replies and reactions, group chats, FaceTime calls, media, search and themes" width="820">
@@ -59,7 +57,7 @@ It talks straight to Apple, and you only need a Mac once, for setup.
 
 **You'll need** an arm64 phone on Android 7.0 or newer, an Apple Account, and a Mac for a few minutes.
 
-1. On your phone, download the `.apk` from the [latest release](https://github.com/ruskcoder/bluesync-app/releases/latest) and open it. If Android blocks it, allow installs from that source.
+1. Install BlueSync. There is no public download at the moment: testers get it through Google Play, and anyone can [build it from source](#building-from-source).
 2. On a Mac, install [OpenBubbles](https://github.com/OpenBubbles) and open **Settings → Device → Share Activation Code**.
 3. In BlueSync, scan the QR code, or paste the code by hand.
 4. Sign in with the Apple Account you use for iMessage, and enter the verification code.
@@ -183,7 +181,9 @@ flowchart LR
 
 Apple only registers a client that can present validation data derived from genuine Apple hardware.
 BlueSync reads a Mac's identifiers once from the QR code, then computes that data on the phone. From
-there the Rust core speaks to Apple directly, with no BlueSync server carrying your messages.
+there the Rust core speaks to Apple directly, with no BlueSync server carrying your messages. Signing in
+also uses a third-party *anisette* server, which supplies device data Apple asks for and never sees
+your Apple Account or password.
 
 [docs/NAC_ANDROID_PORT.md](docs/NAC_ANDROID_PORT.md) covers the validation backend in detail.
 
@@ -284,6 +284,13 @@ git config core.hooksPath .githooks
 BlueSync stands on the work of the [BlueBubbles](https://bluebubbles.app) and
 [OpenBubbles](https://github.com/OpenBubbles) teams and communities, whose tooling and protocol work
 make iMessage on Android possible.
+
+- The protocol core is a modified copy of [rustpush](https://github.com/OpenBubbles/rustpush), by the
+  OpenBubbles developers.
+- The on-device validation backend is ported from [pypush](https://github.com/JJTech0130/pypush), and
+  runs on the [Unicorn](https://github.com/unicorn-engine/unicorn) CPU emulator.
+
+[NOTICE.md](NOTICE.md) lists what was taken from where, and what was changed.
 
 ## License
 

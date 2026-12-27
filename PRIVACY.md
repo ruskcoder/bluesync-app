@@ -1,6 +1,6 @@
 # BlueSync Privacy Policy
 
-Effective December 16, 2026
+Effective December 27, 2026
 
 BlueSync is an independent, open-source messaging app for Android. This policy explains what
 happens to your information when you use it. The source code is public at
@@ -8,8 +8,9 @@ https://github.com/ruskcoder/bluesync-app, so everything below can be checked.
 
 ## The short version
 
-- BlueSync has no servers of its own and no accounts of its own. The developer does not collect,
-  receive, sell or share your data.
+- There are no BlueSync accounts, and the developer does not collect, sell or share your data. The
+  only server the developer runs is the relay for BlueSync for web, which is optional and carries
+  messages it cannot read.
 - Your messages, contacts, photos and settings are stored on your phone.
 - To send and receive messages, BlueSync talks directly to Apple's services with your Apple Account.
 - There are no ads, analytics or tracking.
@@ -18,7 +19,8 @@ https://github.com/ruskcoder/bluesync-app, so everything below can be checked.
 
 To use iMessage and FaceTime, BlueSync signs in to Apple with the Apple Account email and password
 you enter, and registers your phone with Apple. Your password goes straight to Apple and is not
-stored by BlueSync. Apple then receives what any iMessage or FaceTime client sends: your account
+stored by BlueSync. (Signing in also uses a server that supplies device data, which does not see your
+account or password: see "Sign-in servers" below.) Apple then receives what any iMessage or FaceTime client sends: your account
 identifiers, the messages, attachments, reactions and calls you send, receipts and typing
 indicators, and, if you choose to sync them, your older messages from iCloud. Apple handles this
 under its own privacy policy: https://www.apple.com/legal/privacy/
@@ -48,7 +50,14 @@ BlueSync asks for permissions only for the features that need them:
 
 ## Other services the app can contact
 
-Only when you use the feature that needs them:
+**Sign-in servers.** Apple expects every sign-in to carry device data, called "anisette", that an
+Android phone cannot produce by itself. BlueSync gets it from servers run by third parties, not by
+the developer or Apple: mac-ani.jkcoxson.com, new.ani.sidestore.io or ani3.stikstore.app. The app
+contacts one of them when you sign in and when it later needs fresh device data for your Apple
+Account. The server receives a random identifier made on your phone, the device data created for it,
+and your IP address. It does not receive your Apple Account, your password or your messages.
+
+The rest are contacted only when you use the feature that needs them:
 
 - **Map tiles** from OpenStreetMap (tile.openstreetmap.org), to draw a shared location. The map
   server sees which tiles are requested and your IP address.
@@ -58,8 +67,10 @@ Only when you use the feature that needs them:
   Transcription itself runs on your phone.
 - **Activation and registration relays**: if you set up with a relay or activation code, the app
   contacts the relay named by that code to obtain device validation data.
-- **BlueSync for web**: if you link a browser, messages pass through a relay in encrypted form; the
-  relay cannot read them.
+- **BlueSync for web**: if you link a browser, messages pass in encrypted form through the relay named
+  by its pairing code. For bluesync.ruskcoder.dev, the developer runs that relay on Cloudflare. It
+  cannot read the messages, but it does see the IP addresses of your phone and browser, and when and
+  how much data they exchange.
 
 ## Children
 

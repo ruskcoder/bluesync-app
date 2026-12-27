@@ -60,6 +60,16 @@ LICENSE_OVERRIDE = {
     "omnisette": "MPL-2.0",
 }
 
+# Where the in-tree crates came from, which their Cargo.toml does not say.
+REPOSITORY_OVERRIDE = {
+    "rustpush": "https://github.com/OpenBubbles/rustpush",
+    "keystore": "https://github.com/OpenBubbles/rustpush",
+    "cloudkit-proto": "https://github.com/OpenBubbles/rustpush",
+    "open-absinthe": "https://github.com/OpenBubbles/rustpush",
+    "icloud_auth": "https://github.com/OpenBubbles/apple-private-apis",
+    "omnisette": "https://github.com/OpenBubbles/apple-private-apis",
+}
+
 
 def license_files(directory):
     try:
@@ -139,7 +149,8 @@ def main():
         if not files:
             files = license_files(parent)
         license_id = pkg.get("license") or LICENSE_OVERRIDE.get(pkg["name"])
-        add(pkg["name"], pkg["version"], license_id, pkg.get("repository"),
+        add(pkg["name"], pkg["version"], license_id,
+            pkg.get("repository") or REPOSITORY_OVERRIDE.get(pkg["name"]),
             sorted(set(files)))
 
     openssl_src = next((p for p in packages.values() if p["name"] == "openssl-src"), None)

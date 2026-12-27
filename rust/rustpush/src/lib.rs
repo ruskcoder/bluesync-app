@@ -102,17 +102,22 @@ pub trait OSConfig: Sync + Send {
     }
 
     fn get_gsa_config(&self, push: &APSState, require_mac: bool) -> LoginClientInfo {
+        // Apple's sign-in server answers 503 to a client info that says "macOS;" and takes the older
+        // "Mac OS X;". Only sign-in cares, so everything else keeps `get_mme_clientinfo`'s spelling.
+        let mme_info = |item: &str| self.get_adi_mme_info(item, require_mac).replace("<macOS;", "<Mac OS X;");
         LoginClientInfo {
             ak_context_type: "imessage".to_string(),
             client_app_name: "Messages".to_string(),
             client_bundle_id: "com.apple.MobileSMS".to_string(),
-            mme_client_info_akd: self.get_adi_mme_info("com.apple.AuthKit/1 (com.apple.akd/1.0)", require_mac),
-            mme_client_info: self.get_adi_mme_info("com.apple.AuthKit/1 (com.apple.MobileSMS/1262.500.151.1.2)", require_mac),
-            akd_user_agent: "akd/1.0 CFNetwork/1494.0.7 Darwin/23.4.0".to_string(),
+            mme_client_info_akd: mme_info("com.apple.AuthKit/1 (com.apple.akd/1.0)"),
+            mme_client_info: mme_info("com.apple.AuthKit/1 (com.apple.MobileSMS/1262.500.151.1.2)"),
+            // Nothing after "akd/1.0": the sign-in server resets the connection on any akd agent that
+            // also names CFNetwork and Darwin.
+            akd_user_agent: "akd/1.0".to_string(),
             browser_user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)".to_string(),
             hardware_headers: self.get_gsa_hardware_headers(),
             push_token: push.token.map(|i| encode_hex(&i).to_uppercase()),
-            update_account_bundle_id: self.get_adi_mme_info("com.apple.AppleAccount/1.0 (com.apple.systempreferences.AppleIDSettings/1)", require_mac),
+            update_account_bundle_id: mme_info("com.apple.AppleAccount/1.0 (com.apple.systempreferences.AppleIDSettings/1)"),
         }
     }
 }

@@ -68,6 +68,16 @@ object Handles {
     }
 
     /**
+     * The handle to put a new person into a group under.
+     *
+     * Unlike a send, a membership change is read by everybody else's devices, so a number has to
+     * carry its country code: `5551234567` means nothing to an iPhone in another region, or names
+     * somebody else. Falls back to [normalize] when the code cannot be worked out.
+     */
+    fun address(raw: String): String =
+        key(raw).takeIf { it.startsWith("mailto:") || it.startsWith("tel:+") } ?: normalize(raw)
+
+    /**
      * Compare a handle against an address-book number.
      *
      * Matched on the last several digits rather than exactly: the address book stores whatever the

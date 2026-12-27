@@ -39,7 +39,9 @@ import com.ruskcoder.messages.data.model.StoredReaction
 import com.ruskcoder.messages.data.model.colorFor
 import com.ruskcoder.messages.data.model.display
 import com.ruskcoder.messages.data.model.initialsFor
+import com.ruskcoder.messages.data.model.mine
 import com.ruskcoder.messages.data.model.reactionFromEmoji
+import com.ruskcoder.messages.data.model.reactions
 import com.ruskcoder.messages.data.model.nameFromMembers
 import com.ruskcoder.messages.data.db.previewTextFor
 import com.ruskcoder.messages.data.model.preview
@@ -56,7 +58,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -203,6 +207,12 @@ class ChatRepository(
     private fun windowOf(chatId: String): MutableStateFlow<Int> =
         windows.getOrPut(chatId) { MutableStateFlow(ThreadPageSize) }
 
+    /** Tapbacks of ours the live threads draw ahead of the database. */
+    private val ownReactions = OwnReactions()
+
+    /** The handle a reaction of ours goes under, for each conversation that has been opened. */
+    private val reactingAs = ConcurrentHashMap<String, String>()
+
     @Synchronized
     fun threadFlow(chatId: String): StateFlow<List<Message>> = threads.getOrPut(chatId) {
         buildThreadFlow(chatId).stateIn(
@@ -331,6 +341,8 @@ class ChatRepository(
             val mapper = ThreadMapper()
             windowOf(chatId)
                 .flatMapLatest { limit -> messageDao.observeRecentForChat(chatId, limit) }
+                .onStart { reactingAs[chatId] = imessageTarget(chatId)?.senderHandle ?: LOCAL_SENDER }
+                .combine(ownReactions.pending, ownReactions::over)
                 .map(mapper::map)
                 .flowOn(Dispatchers.Default)
         }
@@ -803,7 +815,7 @@ class ChatRepository(
     fun toggleReaction(chatId: String, messageId: String, emoji: String, sender: String = LOCAL_SENDER) {
         scope.launch {
             writeMutex.withLock {
-                val current = messageDao.loadForChat(chatId).find { it.id == messageId } ?: return@withLock
+                val current = messageDao.findById(messageId) ?: return@withLock
                 val existing = decodeReactions(current.reactions)
                 val picked = reactionFromEmoji(emoji)
                 // Picking the reaction already there removes it; picking a different one replaces
@@ -814,6 +826,51 @@ class ChatRepository(
                     existing + (sender to picked)
                 }
                 messageDao.setReactions(chatId, messageId, next.toJsonOrNull())
+            }
+        }
+    }
+
+    /**
+     * Toggles our own reaction on the open conversation, at once and without touching the database.
+     *
+     * Returns what it came to, for [storeOwnReaction] to write and the sender to send — or null
+     * when the message is not in a loaded thread, where [toggleStoredReaction] does it instead.
+     */
+    fun toggleShownReaction(chatId: String, messageId: String, emoji: String): OwnReaction? {
+        val sender = reactingAs[chatId] ?: return null
+        val pending = ownReactions[messageId]
+        val current = if (pending != null) {
+            listOfNotNull(pending.reaction?.display())
+        } else {
+            val message = threads[chatId]?.value?.find { it.id == messageId } ?: return null
+            message.reactions().orEmpty().mine(setOf(LOCAL_SENDER, sender))
+        }
+        return OwnReaction.toggled(sender, current, emoji).also { ownReactions.show(messageId, it) }
+    }
+
+    /** Writes the reaction [toggleShownReaction] is showing — the latest, if there have been several. */
+    suspend fun storeOwnReaction(messageId: String) {
+        writeMutex.withLock {
+            val shown = ownReactions[messageId] ?: return@withLock
+            val row = messageDao.findById(messageId)
+            if (row == null) {
+                ownReactions.forget(messageId, shown)
+                return@withLock
+            }
+            messageDao.setReactions(row.chatId, messageId, shown.applyTo(decodeReactions(row.reactions)).toJsonOrNull())
+            ownReactions.markStored(messageId, shown)
+        }
+    }
+
+    /** [toggleShownReaction] for a message no open thread holds, such as one in a notification. */
+    suspend fun toggleStoredReaction(chatId: String, messageId: String, emoji: String): OwnReaction? {
+        val sender = imessageTarget(chatId)?.senderHandle ?: LOCAL_SENDER
+        return writeMutex.withLock {
+            val row = messageDao.findById(messageId) ?: return@withLock null
+            val existing = decodeReactions(row.reactions)
+            val current = listOfNotNull(existing[LOCAL_SENDER], existing[sender]).map { it.display() }
+            OwnReaction.toggled(sender, current, emoji).also {
+                messageDao.setReactions(chatId, messageId, it.applyTo(existing).toJsonOrNull())
             }
         }
     }
@@ -844,6 +901,9 @@ class ChatRepository(
             val existing = decodeReactions(current.reactions)
             val next = if (enable) existing + (sender to reaction) else existing - sender
             messageDao.setReactions(chatId, current.id, next.toJsonOrNull())
+            // Ours, changed on another of our devices since: the row is the newer of the two.
+            ownReactions[current.id]?.takeIf { it.stored && it.sender == sender }
+                ?.let { ownReactions.forget(current.id, it) }
         }
     }
 
@@ -1697,12 +1757,6 @@ class ChatRepository(
         Log.i(TAG, "merged ${chats.size} split conversations into $canonical")
     }
 
-    /** Our own tapback on a message, so the sender knows whether tapping again adds or removes. */
-    suspend fun reactionOf(chatId: String, messageId: String, sender: String): StoredReaction? {
-        val row = messageDao.loadForChat(chatId).find { it.id == messageId } ?: return null
-        return decodeReactions(row.reactions)[sender]
-    }
-
     /** The identity half of a stored conversation, for re-upserting it on a write. */
     suspend fun identityOf(chatId: String): ChatIdentity? {
         val entity = chatDao.findById(chatId) ?: return null
@@ -1799,6 +1853,39 @@ class ChatRepository(
             val stored = chatDao.findById(chatId)
             val shared = if (stored?.localName != null && resolved == stored.localName) stored.name else resolved
             chatDao.setMembers(chatId, members.toJson(), shared)
+        }
+    }
+
+    /**
+     * Records a membership change Apple has been told about, or has told us about.
+     *
+     * [participants] is the list sends are addressed to and [members] is the one the screens draw.
+     * Both have to move together: with only the roster written, somebody just added shows up in the
+     * group and is never sent anything.
+     */
+    suspend fun applyRoster(
+        chatId: String,
+        members: List<GroupMember>,
+        participants: List<String>,
+        name: String?,
+        version: Long,
+    ) {
+        writeMutex.withLock {
+            val stored = chatDao.findById(chatId) ?: return@withLock
+            // A name made out of the old roster follows the new one; a real one is kept.
+            val before = membersOf(chatId)
+            val given = name?.takeIf { it.isNotBlank() && it != nameFromMembers(before) }
+            val resolved = given ?: nameFromMembers(members)
+            val shared = if (stored.localName != null && resolved == stored.localName) stored.name else resolved
+            chatDao.setMembers(chatId, members.toJson(), shared)
+            chatDao.setIMessageFields(
+                id = chatId,
+                participants = appJson.encodeToString(ListSerializer(String.serializer()), participants),
+                senderHandle = null,
+                groupId = null,
+                service = null,
+            )
+            if (version > stored.groupVersion) chatDao.setGroupVersion(chatId, version)
         }
     }
 

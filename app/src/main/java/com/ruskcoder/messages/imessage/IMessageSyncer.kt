@@ -1393,7 +1393,13 @@ class IMessageSyncer(
         // Worked out against what we had *before* the write, so the notice can name who arrived or
         // left rather than just reporting that the roster is now different.
         val before = chats.membersOf(chatId)
-        chats.setMembers(chatId, members, event.chat.groupName)
+        chats.applyRoster(
+            chatId = chatId,
+            members = members,
+            participants = event.participants,
+            name = event.chat.groupName,
+            version = event.groupVersion.toLong(),
+        )
         chats.recordSystemMessage(
             chatId = chatId,
             wireGuid = event.guid,

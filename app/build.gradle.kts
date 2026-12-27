@@ -34,9 +34,10 @@ android {
         minSdk = 24
         targetSdk = 36
         // CI passes a monotonically increasing code (the run number) so every upload to Play is
-        // accepted; local builds keep 1.
-        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 1
-        versionName = (project.findProperty("versionName") as String?) ?: "1.11"
+        // accepted. Local builds all share one far above it: Android reinstalls over the same code,
+        // and the number says at a glance that a build didn't come from Play.
+        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 100_000
+        versionName = (project.findProperty("versionName") as String?) ?: "1.12"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

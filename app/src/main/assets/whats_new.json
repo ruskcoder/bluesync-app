@@ -1,5 +1,16 @@
 [
   {
+    "version": "1.12",
+    "date": "2026-12-27",
+    "changes": {
+      "Messages": [
+        "Fixed adding people to a group: they now join for everyone and get the messages you send",
+        "Adding someone who isn't on iMessage now says so",
+        "Reactions show the moment you tap, instead of after a delay"
+      ]
+    }
+  },
+  {
     "version": "1.11",
     "date": "2026-12-27",
     "changes": {

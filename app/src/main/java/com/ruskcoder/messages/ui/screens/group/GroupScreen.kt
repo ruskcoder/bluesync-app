@@ -1,5 +1,6 @@
 package com.ruskcoder.messages.ui.screens.group
 
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -294,7 +295,7 @@ fun GroupScreen(
                             chatId,
                             members.filterNot { it.id == member.id },
                             chat?.name,
-                        )
+                        ) { why -> Toast.makeText(context, why, Toast.LENGTH_LONG).show() }
                     },
                     modifier = Modifier.fillMaxWidth().padding(4.dp),
                 )
@@ -344,7 +345,9 @@ fun GroupScreen(
             onConfirm = { picked ->
                 showAddPeople = false
                 val newMembers = picked.map { GroupMember(it.id, it.name, it.initials, it.color, it.about, it.photoUri) }
-                imessageSender.setParticipants(chatId, members + newMembers, chat?.name)
+                imessageSender.setParticipants(chatId, members + newMembers, chat?.name) { why ->
+                    Toast.makeText(context, why, Toast.LENGTH_LONG).show()
+                }
             },
         )
     }

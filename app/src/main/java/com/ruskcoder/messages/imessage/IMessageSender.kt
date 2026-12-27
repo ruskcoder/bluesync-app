@@ -49,8 +49,8 @@ import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -1524,12 +1524,6 @@ class IMessageSender(
     }
 
     /**
-     * Add or remove our own tapback.
-     *
-     * The store is updated first so the bubble reacts immediately. Whether this is an add or a
-     * removal has to be decided before that write, since afterwards the stored state is the new one.
-     */
-    /**
      * Every handle a reaction of ours on this conversation could be filed under.
      *
      * Both, not one: a chat with an Apple identity records our own handle, and one that only ever
@@ -1539,37 +1533,45 @@ class IMessageSender(
      */
     suspend fun myHandles(chatId: String): Set<String> = chats.myHandles(chatId)
 
+    /**
+     * Add or remove our own tapback.
+     *
+     * The bubble changes before this returns; storing it and sending it then go on side by side,
+     * neither waiting for the other.
+     */
     fun toggleTapback(chatId: String, messageId: String, messageText: String, emoji: String) {
-        scope.launch {
-            val target = chats.imessageTarget(chatId)
-            if (target == null) {
-                chats.toggleReaction(chatId, messageId, emoji)
-                return@launch
-            }
+        val shown = chats.toggleShownReaction(chatId, messageId, emoji)
+        if (shown != null) scope.launch { chats.storeOwnReaction(messageId) }
 
-            val picked = reactionFromEmoji(emoji)
-            val messageTarget = chats.imessageMessageTarget(messageId) ?: return@launch
-            val existing = chats.reactionOf(chatId, messageId, target.senderHandle)
-            val enable = existing?.display() != picked.display()
-
-            chats.toggleReaction(chatId, messageId, emoji, target.senderHandle)
-
-            try {
-                service.session().sendTapback(
-                    OutgoingTapback(
-                        chat = target.toCore(),
-                        targetGuid = messageTarget.guid,
-                        targetPart = messageTarget.part.toULong(),
-                        targetText = messageText,
-                        kind = picked.toCore(),
-                        enable = enable,
+        // Started in place so that taps queue for the lock in the order they were made: a like and
+        // an unlike sent out of order would leave the other end with the like.
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            tapbackOrder.getOrPut(messageId) { Mutex() }.withLock {
+                val ours = shown ?: chats.toggleStoredReaction(chatId, messageId, emoji) ?: return@withLock
+                val target = chats.imessageTarget(chatId) ?: return@withLock
+                val messageTarget = chats.imessageMessageTarget(messageId) ?: return@withLock
+                try {
+                    service.session().sendTapback(
+                        OutgoingTapback(
+                            chat = target.toCore(),
+                            targetGuid = messageTarget.guid,
+                            targetPart = messageTarget.part.toULong(),
+                            targetText = messageText,
+                            kind = reactionFromEmoji(emoji).toCore(),
+                            enable = ours.reaction != null,
+                        )
                     )
-                )
-            } catch (e: Exception) {
-                Log.w(TAG, "tapback failed", e)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "tapback failed", e)
+                }
             }
         }
     }
+
+    /** One send at a time for each message's tapbacks — see [toggleTapback]. */
+    private val tapbackOrder = ConcurrentHashMap<String, Mutex>()
 
     /**
      * Lays [emoji] on a message as a sticker, where it was dropped.
@@ -1862,31 +1864,53 @@ class IMessageSender(
      * conversation and reflects its own message afterwards. [name] is carried through so a custom
      * group name survives the roster write.
      */
-    fun setParticipants(chatId: String, members: List<GroupMember>, name: String? = null) {
+    fun setParticipants(
+        chatId: String,
+        members: List<GroupMember>,
+        name: String? = null,
+        /** Told, on the main thread, why the change did not happen. */
+        onFailed: (String) -> Unit = {},
+    ) {
         scope.launch {
-            val target = chats.imessageTarget(chatId) ?: return@launch
+            val target = chats.imessageTarget(chatId)
+            if (target == null) {
+                withContext(Dispatchers.Main) { onFailed("This isn't an iMessage group") }
+                return@launch
+            }
+            runCatching {
+                val session = service.session()
+                val mine = session.handles().map(Handles::key).toSet()
+                val roster = rosterChange(target.participants, target.senderHandle, mine, members)
 
-            // Members that came from Apple carry their handle as their id; members picked out of
-            // the address book carry a contact id and a phone number instead.
-            val handles = members
-                .map { member ->
-                    if (member.id.startsWith("mailto:") || member.id.startsWith("tel:")) member.id
-                    else Handles.normalize(member.phone ?: member.id)
+                // Asked before the change goes out: iPhones would show somebody without iMessage
+                // as joining a group they can never receive anything from.
+                if (roster.added.isNotEmpty()) {
+                    val reachable = session.validateTargets(roster.added, target.senderHandle).map(Handles::key).toSet()
+                    val missing = roster.members.filter { member ->
+                        val key = Handles.key(member.id)
+                        key !in reachable && roster.added.any { Handles.key(it) == key }
+                    }
+                    if (missing.isNotEmpty()) {
+                        val verb = if (missing.size == 1) "isn't" else "aren't"
+                        withContext(Dispatchers.Main) {
+                            onFailed("${joinNames(missing.map { it.name })} $verb on iMessage")
+                        }
+                        return@launch
+                    }
                 }
-                .plus(target.senderHandle)
-                .distinct()
 
-            val version = target.groupVersion + 1
-            runCatching { service.session().setParticipants(target.toCore(), handles, version.toULong()) }
-                .onSuccess {
-                    // The change is on its way — reflect it locally now, the way the reference
-                    // does. Note is worked out before the roster is overwritten so it still sees
-                    // what changed; a failed send leaves the local list untouched.
-                    noteParticipantChange(chatId, members)
-                    chats.setMembers(chatId, members, name)
-                    chats.setGroupVersion(chatId, version)
-                }
-                .onFailure { Log.w(TAG, "participant change failed", it) }
+                val version = target.groupVersion + 1
+                session.setParticipants(target.toCore(), roster.participants, version.toULong())
+                // The change is on its way — reflect it locally now, the way the reference does.
+                // The note is worked out before the roster is overwritten so it still sees what
+                // changed; a failed send leaves the local list untouched.
+                noteParticipantChange(chatId, roster.members)
+                chats.applyRoster(chatId, roster.members, roster.participants, name, version)
+            }.onFailure {
+                if (it is CancellationException) throw it
+                Log.w(TAG, "participant change failed", it)
+                withContext(Dispatchers.Main) { onFailed("Couldn't change who is in the group") }
+            }
         }
     }
 

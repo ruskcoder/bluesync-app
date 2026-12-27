@@ -589,6 +589,8 @@ pub enum IncomingEvent {
         chat: ChatTarget,
         sender: String,
         participants: Vec<String>,
+        /// Orders this against the group's other changes; our next one has to go past it.
+        group_version: u64,
         timestamp: u64,
     },
     /// Somebody set or removed the group's photo.
@@ -1089,6 +1091,7 @@ fn to_event(inst: MessageInst, local_handles: &[String]) -> Option<IncomingEvent
             chat: chat?,
             sender,
             participants: change.new_participants,
+            group_version: change.group_version,
             timestamp,
         }),
 
@@ -1805,9 +1808,22 @@ impl Session {
     pub async fn set_participants(
         &self,
         chat: ChatTarget,
-        participants: Vec<String>,
+        mut participants: Vec<String>,
         group_version: u64,
     ) -> Result<String> {
+        // The new list has to name us the way the old one will once `resolve_sender` is through
+        // with it. Otherwise a chat still replying from a handle we have lost reads as us being
+        // swapped for somebody else.
+        let client = self.require_client().await?;
+        let old_sender = chat.sender.clone();
+        let chat = self.resolve_sender(&client, chat).await;
+        for participant in participants.iter_mut() {
+            if *participant == old_sender {
+                *participant = chat.sender.clone();
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        participants.retain(|p| seen.insert(p.clone()));
         self.dispatch(
             chat,
             Message::ChangeParticipants(ChangeParticipantMessage {

@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="common.css">
+<!-- Artwork for the repository README. ?kind=logo|download|phone|tour, plus &id=<slide> for the last two. -->
+<style>
+  body { background: transparent; }
+  html { background: transparent; }
+
+  .logo { display: flex; align-items: center; justify-content: center; gap: 28px; height: 100%; }
+  .logo img { height: 170px; }
+  .logo .wordmark { font-size: 148px; padding-bottom: 14px; }
+
+  .download {
+    display: flex; align-items: center; gap: 30px; height: 100%; padding: 0 48px;
+    background: var(--blue); border-radius: 40px; color: #fff;
+  }
+  .download svg { width: 84px; height: 84px; flex: none; }
+  .download b { display: block; font-size: 46px; font-weight: 600; white-space: nowrap; letter-spacing: -0.02em; line-height: 1.1; }
+  .download span { display: block; margin-top: 8px; font-size: 27px; font-weight: 400; }
+
+  /* The bezel. The capture's own status bar is cut off, so stray icons don't show. */
+  .bezel { background: #0B1220; border: 2px solid #33405A; border-radius: 56px; padding: 14px; }
+  .screen { width: 100%; height: 100%; border-radius: 42px; overflow: hidden; background: #000; }
+  .screen img { display: block; width: 100%; margin-top: -10%; }
+  .phone { width: 100%; height: 100%; }
+
+  .tour { position: relative; width: 100%; height: 100%; overflow: hidden; border-radius: 36px; background: var(--bg); }
+  .tour .blob { position: absolute; width: 760px; height: 760px; left: 610px; top: 40px; border-radius: 50%; background: var(--accent); opacity: 0.1; }
+  .tour .text { position: absolute; left: 80px; top: 0; bottom: 0; width: 560px; display: flex; flex-direction: column; justify-content: center; }
+  .tour h1 { font-size: 72px; font-weight: 700; line-height: 1.06; letter-spacing: -0.03em; }
+  .tour em { font-style: normal; color: var(--accent); }
+  .tour p { margin-top: 24px; font-size: 29px; line-height: 1.4; color: var(--muted); }
+  .tour .bezel { position: absolute; left: 770px; top: 60px; width: 440px; height: 960px; }
+</style>
+</head>
+<body>
+<script>
+  const SLIDES = {
+    "01-chats":  ["blue",  "iMessage,<br><em>on Android.</em>", "Chat with your iPhone friends in blue bubbles."],
+    "02-thread": ["green", "Reply, react,<br><em>edit, unsend.</em>", "Tapbacks, read receipts and typing indicators."],
+    "03-groups": ["blue",  "Join iPhone<br><em>group chats.</em>", "Name them, add people, tap anyone to message or call."],
+    "04-calls":  ["green", "Join<br><em>FaceTime calls.</em>", "Voice and video with iPhones, group calls included."],
+    "06-media":  ["blue",  "Photos, videos,<br><em>voice notes.</em>", "Share anything, from Genmoji to full albums."],
+    "07-search": ["green", "Find<br><em>any message.</em>", "Search every chat and jump straight to the match."],
+    "08-style":  ["blue",  "Make it<br><em>yours.</em>", "Themes, bubble styles and wallpapers."],
+  };
+  const q = new URLSearchParams(location.search);
+  const id = q.get("id");
+  const phone = (cls) => `<div class="bezel ${cls}"><div class="screen"><img src="../shots/${id}.png"></div></div>`;
+  const kinds = {
+    logo: () => `<div class="logo"><img src="mark.svg"><div class="wordmark"><span class="b">Blue</span><span class="s">Sync</span></div></div>`,
+    download: () => `<div class="download"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 10.5l5 5 5-5M4 20.5h16"/></svg><div><b>Download the app</b><span>Android 7.0+ · free · .apk</span></div></div>`,
+    phone: () => phone("phone"),
+    tour: () => {
+      const [accent, title, sub] = SLIDES[id];
+      document.documentElement.style.setProperty("--accent", `var(--${accent})`);
+      return `<div class="tour"><div class="blob"></div><div class="text"><h1>${title}</h1><p>${sub}</p></div>${phone("")}</div>`;
+    },
+  };
+  document.body.innerHTML = kinds[q.get("kind")]();
+</script>
+</body>
+</html>
